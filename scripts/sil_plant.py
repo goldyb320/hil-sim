@@ -14,12 +14,16 @@ power stage drops to its safe state (0 V) until commands resume. Without it,
 a dead controller leaves the last voltage applied forever. --watchdog-ms 0
 disables it, to reproduce that failure.
 
+Every run is saved to logs/<timestamp>_sil_plant[_<tag>]/ (meta.json + data.csv)
+once it finishes. Replot or compare runs with scripts/plot_run.py.
+
 Start sil_controller.py FIRST, then this, in a second terminal.
 
 Usage:
     python scripts/sil_plant.py
     python scripts/sil_plant.py --t-end 5 --load 0.02 --load-time 2
     python scripts/sil_plant.py --t-end 8 --load-time 5 --watchdog-ms 0
+    python scripts/sil_plant.py --tag kp005 --no-plot
 """
 
 import argparse
@@ -29,6 +33,7 @@ import numpy as np
 
 from hil_sim.io.udp import COMMAND, SENSOR, UdpEndpoint
 from hil_sim.plant.dc_motor import DCMotorParams, derivatives
+from hil_sim.runlog import save_run
 from hil_sim.sim.executive import FixedStepExecutive
 from hil_sim.sim.integrators import rk4_step
 
@@ -47,6 +52,8 @@ def main() -> None:
         default=20.0,
         help="comm-loss timeout before going to 0 V [ms] (0 = disabled)",
     )
+    ap.add_argument("--tag", default="", help="short label added to the log folder name")
+    ap.add_argument("--no-plot", action="store_true", help="save the log but skip the plot")
     ap.add_argument("--port", type=int, default=5005, help="port this process listens on")
     ap.add_argument("--ctrl-port", type=int, default=5006, help="port the controller listens on")
     args = ap.parse_args()
@@ -64,6 +71,8 @@ def main() -> None:
     v = 0.0  # voltage actually applied by the power stage
     last_cmd_seq = -1
     speed = np.zeros(n)
+    current = np.zeros(n)
+    v_cmd_log = np.zeros(n)
     v_log = np.zeros(n)
     age = np.full(n, np.nan)  # how many ticks old the applied command is
     tripped = np.zeros(n, dtype=bool)  # watchdog holding the output at 0 V
@@ -94,6 +103,8 @@ def main() -> None:
         for _ in range(substeps):
             x = rk4_step(f, x, plant_dt)
         speed[k] = x[1]
+        current[k] = x[0]
+        v_cmd_log[k] = v_cmd
         v_log[k] = v
 
     print(
@@ -120,6 +131,35 @@ def main() -> None:
         )
 
     t = np.arange(n) * tick_dt
+    folder = save_run(
+        script="sil_plant",
+        tag=args.tag,
+        args=vars(args),
+        channels={
+            "t_s": t,
+            "omega_rad_s": speed,
+            "i_a": current,
+            "v_cmd": v_cmd_log,
+            "v_applied": v_log,
+            "cmd_age_ticks": age,
+            "watchdog_tripped": tripped,
+            "lateness_us": log.lateness_us,
+            "compute_us": log.compute_us,
+        },
+        summary={
+            "overruns": log.overruns,
+            "compute_median_us": float(np.median(log.compute_us)),
+            "compute_max_us": float(log.compute_us.max()),
+            "lateness_max_us": float(log.lateness_us.max()),
+            "commands_received": int(len(got)),
+            "watchdog_ticks": int(tripped.sum()),
+            "final_speed_rad_s": float(speed[-1]),
+        },
+    )
+    print(f"  saved run to {folder}")
+    if args.no_plot:
+        return
+
     fig, axs = plt.subplots(3, 1, sharex=True, figsize=(9, 7))
     for ax in axs:
         ax.fill_between(
