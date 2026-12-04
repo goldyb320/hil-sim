@@ -13,6 +13,7 @@ forgotten, and for interview prep. Newest milestone at the bottom.
 6. [Multi-rate simulation: plant steps vs controller ticks](#6-multi-rate-simulation)
 7. [Fault injection: the frozen sensor](#7-fault-injection-the-frozen-sensor)
 8. [Real-time execution: deadlines, jitter, and compute budget](#8-real-time-execution)
+   - [8b. Two processes over UDP, and the comm-loss watchdog](#8b-two-processes-over-udp-sil)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -255,6 +256,14 @@ My first version set `integral = 0` whenever the output saturated. Symptoms at
 - A sawtooth: refill → saturate → wipe → repeat. Settled in ~0.29 s instead of ~0.18 s.
 - 100 rad/s looked perfect because it never saturated, so the bug never ran.
 
+![Buggy anti-windup at 1000 rad/s](images/windup-reset-bug-1000rads.png)
+
+*The bug in action (setpoint 1000 rad/s, Kp 0.02, Ki 0.5, 1 kHz). Each vertical
+drop in the voltage command is the integral being zeroed at saturation; the
+current going negative at ~0.14 s is the motor braking itself. With the fix:
+lowest voltage 10.0 V (instead of 3.5 V), lowest current ≈ −0.1 A (instead of
+−4.6 A), settles within 2% by ~0.18 s (instead of ~0.29 s), peak 1019 rad/s.*
+
 **Lesson:** the integral is real information (the voltage the motor needs).
 Anti-windup should stop it *growing*, never erase it. Tested by: build up an
 integral, force saturation, assert the integral is unchanged (not zero).
@@ -361,6 +370,14 @@ Each 1 ms tick: one controller update + 20 RK4 plant steps.
 | 5 kHz, 50 µs plant | 63 / 189 µs | 31% / 94% | 0 (no safety margin) |
 | 1 kHz, 10 µs plant | 1,500 / 3,383 µs | 150% / 338% | 2000 / 2000 |
 
+![Motor running in real time at 1 kHz](images/realtime-1khz.png)
+
+*1 kHz, 50 µs plant step, 2 s run. Left: spin-up to 500 rad/s, load hit at
+1.0 s (dip to ~470 rad/s), voltage steps ~5 V → ~7 V as the integral refills.
+Right: compute per tick clusters at 300–350 µs with a second cluster ~550 µs
+and spikes to 750 µs (OS interrupts / CPU frequency changes, not my code).
+Start lateness: median 0.2 µs, max 21 µs.*
+
 - At 10 µs every tick overran, and the loop fell 0.5 ms further behind each tick:
   over a second behind by the end. The plots still *looked* normal; only the
   timing data revealed it wasn't real time. Real HIL systems **abort on overrun**.
@@ -377,6 +394,88 @@ Each 1 ms tick: one controller update + 20 RK4 plant steps.
    avoiding allocation), simpler models, or FPGAs.
 
 **My rig's operating point: 1 kHz controller, 50 µs plant step.**
+
+---
+
+## 8b. Two processes over UDP (SIL)
+
+The plant and controller are now separate programs exchanging fixed-size binary
+messages (`scripts/sil_plant.py`, `scripts/sil_controller.py`). When the real
+board arrives, it replaces the controller program and the plant side barely
+changes. The UDP code lives in `src/hil_sim/io/udp.py`: the start of the I/O layer.
+
+**Why UDP, not TCP:** TCP retransmits lost data, so one lost packet can stall
+everything behind it for tens of milliseconds. In real time, **late data is
+worse than lost data**, so real-time links use UDP (or CAN) and handle loss themselves.
+
+**The plant is the master clock.** Each 1 ms tick it:
+1. picks up the newest command **without ever waiting** (drains the socket, keeps the latest);
+2. sends the current speed;
+3. advances the motor one tick with whatever voltage it has.
+
+The controller has no clock: it waits for a measurement, computes, replies,
+like an interrupt-driven MCU. The answer to tick k is applied from tick k+1:
+a realistic **one-tick delay** (sample, compute, then update PWM).
+
+**Sequence numbers** let the plant compute **command age** = current tick − tick
+the command answers. Same idea as CAN "alive counters" in automotive.
+
+Windows quirk: sending UDP to a port nobody is listening on makes the *next*
+receive throw `ConnectionResetError`; disabled with `SIO_UDP_CONNRESET`.
+
+### Normal run
+
+![SIL over UDP, normal run](images/sil-udp-normal.png)
+
+*3 s, 1 kHz, 0 overruns / 3000. Same spin-up and load recovery as the
+single-script version. Command age is flat at exactly 1 tick for every tick:
+every command arrived in time for the very next tick.*
+
+### Experiment: kill the controller mid-run (no watchdog)
+
+![Controller killed, no watchdog](images/sil-controller-killed-no-watchdog.png)
+
+*`--t-end 8 --load-time 5`, controller killed at ~2.7 s. Command age climbs one
+per tick (no new commands). The plant keeps applying the **last voltage, 5 V,
+forever**. Nothing looks wrong until the load hits at 5 s; then the motor sags
+to ~300 rad/s and nothing responds. 0 overruns: timing was perfect, the
+failure is that nothing noticed the controller was gone. Had it died during
+spin-up (12 V), the motor would run at full speed indefinitely.*
+
+### Experiment: no controller at all
+
+![No controller running](images/sil-no-controller.png)
+
+*Voltage stays 0 V, motor sits still, until the load at 5 s **back-drives it in
+reverse** to ~−198 rad/s. With 0 V on the terminals nothing holds it; the load
+is balanced only by friction + back-EMF braking:
+ω = −T_load / (b + Kt·Ke/R) = −0.02 / (1e-6 + 1e-4) ≈ −198 rad/s.
+Think of a hoist letting the weight fall.*
+
+### The comm-loss watchdog
+
+If no fresh command arrives within a timeout (20 ms here; commonly 10–100 ms),
+the power stage ignores the stale command and goes to its **safe state** (0 V)
+until commands resume. It belongs in the motor driver, which is what my plant
+program represents. The plant keeps two voltages: `v_cmd` (what the controller
+last asked for) and `v` (what the power stage actually applies).
+
+![Watchdog trips after controller is killed](images/sil-watchdog-20ms.png)
+
+*Watchdog 20 ms, controller killed at ~2.9 s (1 overrun / 8000). The red band
+starts 20 ms after the last command; voltage drops 5 V → 0 V and the motor
+brakes to a stop in ~0.3 s. At 5 s the load back-drives it to ~−198 rad/s, same
+as the no-controller run. The watchdog worked, and it also shows 0 V isn't
+automatically safe.*
+
+**Is 0 V safe? Depends on the machine.**
+- **Coast:** disconnect the motor. No braking at all.
+- **Dynamic braking:** short the terminals (what 0 V does). Brakes a moving
+  motor but can't hold a load still.
+- **Controlled stop + mechanical brake:** needed whenever gravity or a load can
+  move the system.
+
+Choosing the safe state and verifying the trip time is a textbook HIL test.
 
 ---
 
@@ -452,6 +551,19 @@ matters: a freeze at steady state can cause a slow silent runaway.
 Relative deadlines accumulate timing error and drift; absolute deadlines
 (start + k × period) self-correct. Real-time loops use absolute.
 
+**What happens if a controller loses communication with its actuator, and how
+do you handle it?**
+Without protection, the actuator holds the last command forever, which can mean
+full power indefinitely. A watchdog on the actuator side detects stale commands
+(via sequence/alive counters and a timeout) and moves to a defined safe state:
+coast, dynamic brake, or controlled stop with a mechanical brake, depending on
+whether loads can move the system. HIL verifies the trip time and the resulting state.
+
+**Why UDP instead of TCP for a real-time link?**
+TCP retransmits lost packets, so one loss can stall newer data behind it. In a
+control loop, late data is worse than lost data; UDP delivers the newest data
+or nothing, and sequence numbers let the receiver detect staleness or loss.
+
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.
 Overrun: a step not completed before the next is due; in HIL, the test is invalid.
@@ -460,61 +572,6 @@ Overrun: a step not completed before the next is due; in HIL, the test is invali
 Absolute deadlines, busy-wait/hybrid waiting, no allocation or blocking I/O in
 the loop, real-time OS, CPU core isolation, faster language, or FPGA for very
 fast loops. Measure worst case, not average.
-
-## 8b. Two processes over UDP (SIL)
-
-The plant and controller are now separate programs exchanging fixed-size binary
-messages. When the real board arrives, it replaces the controller program and
-the plant side barely changes. The UDP code lives in `src/hil_sim/io/`: the
-start of the I/O layer.
-
-**Why UDP, not TCP:** TCP retransmits lost data, so one lost packet can stall
-everything behind it. In real time, late data is worse than lost data, so
-real-time links use UDP (or CAN) and handle loss themselves.
-
-**The plant is the master clock.** Each 1 ms tick it (1) picks up the newest
-command without ever waiting, (2) sends the current speed, (3) advances the
-motor. The controller has no clock: it waits for a measurement, computes,
-replies (like an interrupt-driven MCU). The answer to tick k is applied from
-tick k+1: a realistic one-tick delay.
-
-**Sequence numbers** let the plant compute command age (current tick − tick the
-command answers). Normal run: flat at 1 tick for 3,000 ticks. Same idea as
-CAN "alive counters" in automotive.
-
-Windows quirk: sending UDP to a port nobody is listening on makes the next
-receive throw ConnectionResetError; disabled with `SIO_UDP_CONNRESET`.
-
-### Experiment: kill the controller mid-run
-- No watchdog: command age climbs one per tick; the plant applies the last
-  voltage (5 V) forever. Fine until a load hits at 5 s, then the motor sags to
-  ~300 rad/s and nothing responds. If it had died during spin-up (12 V), the
-  motor would run at full speed indefinitely.
-- No controller at all: 0 V, motor still, until the load back-drives it to
-  ~−198 rad/s (load balanced by friction + back-EMF braking:
-  −0.02 / (1e-6 + 1e-4)).
-- Timing was perfect throughout (0 overruns). The failure was that nothing
-  noticed the controller was gone.
-
-### The comm-loss watchdog
-If no fresh command arrives within a timeout (20 ms here; commonly 10–100 ms),
-the power stage ignores the stale command and goes to its safe state until
-commands resume. It lives in the motor driver (my plant program).
-
-**Is 0 V safe? Depends on the machine.**
-- Coast: disconnect the motor. No braking.
-- Dynamic braking: short the terminals (what 0 V does). Brakes a moving motor
-  but can't hold a load (hoist would let the weight fall).
-- Controlled stop + mechanical brake: needed when gravity or a load can move it.
-Choosing and verifying the safe state is a core HIL test.
-
-**What happens if a controller loses communication with its actuator, and how
-do you handle it?**
-Without protection, the actuator holds the last command forever, which can mean
-full power indefinitely. A watchdog on the actuator side detects stale commands
-(via sequence/alive counters and a timeout) and moves to a defined safe state:
-coast, dynamic brake, or controlled stop with a mechanical brake, depending on
-whether loads can move the system. HIL verifies the trip time and the resulting state.
 
 ---
 
