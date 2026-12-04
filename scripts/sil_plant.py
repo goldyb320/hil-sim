@@ -1,0 +1,111 @@
+"""Milestone 2, step 3 (plant side): the motor as its own real-time process.
+
+Runs the DC motor on the FixedStepExecutive at --ctrl-hz. Every tick:
+    1. pick up the newest COMMAND from the controller (never waits for it)
+    2. send the current speed to the controller as a SENSOR packet
+    3. advance the motor one tick, using the voltage it currently has
+
+So the controller's answer to tick k's measurement is applied from tick k+1 on:
+a one-tick delay, exactly like a real controller that samples, computes, and
+then updates its PWM. If the controller falls behind or stops, the plant keeps
+running in real time on the last voltage it received, and the latency plot shows it.
+
+Start sil_controller.py FIRST, then this, in a second terminal.
+
+Usage:
+    python scripts/sil_plant.py
+    python scripts/sil_plant.py --t-end 5 --load 0.02 --load-time 2
+"""
+
+import argparse
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+from hil_sim.io.udp import COMMAND, SENSOR, UdpEndpoint
+from hil_sim.plant.dc_motor import DCMotorParams, derivatives
+from hil_sim.sim.executive import FixedStepExecutive
+from hil_sim.sim.integrators import rk4_step
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--plant-dt", type=float, default=50e-6, help="plant integration step [s]")
+    ap.add_argument("--ctrl-hz", type=float, default=1000.0, help="real-time tick rate [Hz]")
+    ap.add_argument("--t-end", type=float, default=3.0, help="real-time duration [s]")
+    ap.add_argument("--load", type=float, default=0.02, help="load torque step [N*m]")
+    ap.add_argument("--load-time", type=float, default=1.5, help="when the load hits [s]")
+    ap.add_argument("--spin-us", type=float, default=800.0, help="hybrid spin window [us]")
+    ap.add_argument("--port", type=int, default=5005, help="port this process listens on")
+    ap.add_argument("--ctrl-port", type=int, default=5006, help="port the controller listens on")
+    args = ap.parse_args()
+
+    tick_dt = 1.0 / args.ctrl_hz
+    substeps = max(1, round(tick_dt / args.plant_dt))
+    plant_dt = tick_dt / substeps
+    n = int(round(args.t_end / tick_dt))
+
+    p = DCMotorParams()
+    link = UdpEndpoint(local_port=args.port, remote_port=args.ctrl_port)
+    x = np.zeros(2)
+    v = 0.0  # voltage currently applied (0 until the first command arrives)
+    last_cmd_seq = -1
+    speed = np.zeros(n)
+    v_log = np.zeros(n)
+    age = np.full(n, np.nan)  # how many ticks old the applied command is
+
+    def step(k: int) -> None:
+        nonlocal x, v, last_cmd_seq
+        data = link.recv_latest()
+        if data is not None:
+            last_cmd_seq, v = COMMAND.unpack(data)
+        if last_cmd_seq >= 0:
+            age[k] = k - last_cmd_seq
+
+        t = k * tick_dt
+        link.send(SENSOR.pack(k, t, x[1]))
+
+        t_load = args.load if t >= args.load_time else 0.0
+
+        def f(s: np.ndarray) -> np.ndarray:
+            return derivatives(s, v, t_load, p)
+
+        for _ in range(substeps):
+            x = rk4_step(f, x, plant_dt)
+        speed[k] = x[1]
+        v_log[k] = v
+
+    print(
+        f"plant: running {args.t_end:g} s in real time at {args.ctrl_hz:g} Hz, "
+        f"sending to controller on port {args.ctrl_port} ..."
+    )
+    log = FixedStepExecutive(tick_dt, spin_s=args.spin_us * 1e-6).run(step, n)
+    link.close()
+
+    print(log.summary())
+    got = age[~np.isnan(age)]
+    if len(got) == 0:
+        print("  NO commands received: is sil_controller.py running?")
+    else:
+        stale = int(np.sum(got > 1))
+        print(
+            f"  command age: median {np.median(got):.0f} ticks, max {got.max():.0f} ticks, "
+            f"{stale} ticks used a command older than 1 tick"
+        )
+
+    t = np.arange(n) * tick_dt
+    fig, axs = plt.subplots(3, 1, sharex=True, figsize=(9, 7))
+    axs[0].plot(t, speed)
+    axs[0].set_ylabel("speed [rad/s]")
+    axs[1].plot(t, v_log)
+    axs[1].set_ylabel("voltage applied [V]")
+    axs[2].plot(t, age, drawstyle="steps-post")
+    axs[2].set_ylabel("command age [ticks]")
+    axs[2].set_xlabel("time [s]")
+    fig.suptitle(f"SIL over UDP: {args.ctrl_hz:g} Hz, overruns {log.overruns}/{n}")
+    plt.tight_layout()
+    plt.show()
+
+
+if __name__ == "__main__":
+    main()

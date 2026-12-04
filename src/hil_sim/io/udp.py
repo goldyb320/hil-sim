@@ -1,0 +1,61 @@
+"""UDP link between the plant process and the controller process.
+
+This is the first piece of the I/O layer: the plant and controller only ever
+exchange these fixed-size binary messages, never Python objects or shared
+state. Later, a real board replaces the controller process and the same kind
+of messages travel over serial or CAN instead of UDP.
+
+Message formats (little-endian, fixed size):
+    SENSOR   plant -> controller   seq (uint32), t_s (float64), omega_rad_s (float64)
+    COMMAND  controller -> plant   seq it answers (uint32), v_cmd (float64)
+
+UDP is fire-and-forget: packets can be late, dropped, or (rarely) reordered,
+and nothing tells you. Each message carries a sequence number so the receiver
+can measure how old the data it's using is.
+"""
+
+import socket
+import struct
+
+SENSOR = struct.Struct("<Idd")
+COMMAND = struct.Struct("<Id")
+
+
+class UdpEndpoint:
+    def __init__(self, local_port: int, remote_port: int, host: str = "127.0.0.1") -> None:
+        self.remote = (host, remote_port)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        # Windows quirk: if the other process isn't running yet, sending to its
+        # port makes the *next* recv raise ConnectionResetError. Turn that off.
+        if hasattr(socket, "SIO_UDP_CONNRESET"):
+            self.sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+        self.sock.bind((host, local_port))
+
+    def send(self, data: bytes) -> None:
+        self.sock.sendto(data, self.remote)
+
+    def recv(self, timeout_s: float) -> bytes | None:
+        """Wait up to timeout_s for one packet. None if nothing arrived."""
+        self.sock.settimeout(timeout_s)
+        try:
+            data, _ = self.sock.recvfrom(64)
+            return data
+        except (TimeoutError, ConnectionResetError):
+            return None
+
+    def recv_latest(self) -> bytes | None:
+        """Never blocks: drain every waiting packet and return only the newest.
+
+        The real-time loop must never wait on the network, and only the most
+        recent command matters; older ones are already stale.
+        """
+        self.sock.setblocking(False)
+        latest = None
+        while True:
+            try:
+                latest, _ = self.sock.recvfrom(64)
+            except (BlockingIOError, ConnectionResetError):
+                return latest
+
+    def close(self) -> None:
+        self.sock.close()
