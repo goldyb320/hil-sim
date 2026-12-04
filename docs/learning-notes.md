@@ -1,0 +1,467 @@
+# HIL Sim: Learning Notes
+
+A running record of what I'm building, why it works the way it does, and what
+each experiment taught me. Written to be reread: for refreshing a concept I've
+forgotten, and for interview prep. Newest milestone at the bottom.
+
+**Contents**
+1. [The big picture: what a HIL simulator is](#1-the-big-picture)
+2. [The plant: modeling a DC motor](#2-the-plant-modeling-a-dc-motor)
+3. [Numerical integration: Euler, RK4, and stability](#3-numerical-integration)
+4. [Feedback control: the PI controller](#4-feedback-control-the-pi-controller)
+5. [Saturation and integrator windup](#5-saturation-and-integrator-windup)
+6. [Multi-rate simulation: plant steps vs controller ticks](#6-multi-rate-simulation)
+7. [Fault injection: the frozen sensor](#7-fault-injection-the-frozen-sensor)
+8. [Real-time execution: deadlines, jitter, and compute budget](#8-real-time-execution)
+9. [Debugging lessons](#9-debugging-lessons)
+10. [Interview questions I should be able to answer](#10-interview-questions)
+
+---
+
+## 1. The big picture
+
+**HIL (hardware-in-the-loop):** the real controller hardware is wired to a
+computer that simulates, in real time, the system the controller is meant to
+control. The controller's pins see signals that look exactly like a real motor
+or vehicle, so it can't tell it's being fooled.
+
+Analogy: a flight simulator, except the pilot is a circuit board.
+
+**Why it exists:**
+- Test the *actual firmware* on the *actual board* without the real machine.
+- Inject faults you'd never risk on real hardware (broken wires, stuck sensors,
+  overcurrent) and check the firmware reacts safely.
+- Run the same test thousands of times, automatically and repeatably.
+
+**The X-in-the-loop ladder** (each step replaces more simulation with reality):
+
+| Stage | Controller | Plant | Connection |
+|---|---|---|---|
+| MIL (model) | Math model | Math model | Same program, fake time |
+| SIL (software) | Real controller code, compiled for a PC | Math model | Software link, real time |
+| PIL (processor) | Real code on the real MCU | Math model | Digital link (serial/CAN) |
+| HIL (hardware) | Real board | Math model | Real electrical signals |
+
+The design goal: the plant model, executive, interface, and tests stay the same
+across all stages. Only the I/O layer changes.
+
+**Plant** = control-theory word for the physical system being controlled (here,
+the motor and its load). **DUT** = device under test (the controller).
+
+---
+
+## 2. The plant: modeling a DC motor
+
+### State and inputs
+- **State** = the minimum information needed *now* to predict the future. For a
+  brushed DC motor: armature current `i` and shaft speed `ω`. So `x = [i, ω]`.
+- **Inputs** = things pushed in from outside: applied voltage `V`, load torque `T_load`.
+
+### The two equations
+- Electrical: `V = L·di/dt + R·i + Ke·ω`  →  `di/dt = (V − R·i − Ke·ω) / L`
+- Mechanical: `J·dω/dt = Kt·i − b·ω − T_load`  →  `dω/dt = (Kt·i − b·ω − T_load) / J`
+
+`R` resistance, `L` inductance, `Ke` back-EMF constant, `Kt` torque constant,
+`J` inertia, `b` viscous friction.
+
+### Why `derivatives()` is a pure function
+It only answers "how fast is each state changing *right now*?" No time, no `dt`,
+no I/O, no stored state. That makes it:
+- testable against hand calculations (set both derivatives to zero and solve for steady state);
+- reusable unchanged at every stage of the ladder, from MIL to HIL.
+
+### The feedback inside the motor
+Current → torque → speed → **back-EMF** (a voltage opposing the supply,
+proportional to speed) → less current. The motor limits itself.
+
+### Open-loop step response (12 V applied to a motor at rest)
+- **Current** spikes almost instantly to about `V/R = 12 A` (stall/inrush
+  current: nothing opposes the supply yet except resistance), then decays as
+  back-EMF builds, down to about 0.12 A (just enough torque to beat friction).
+- **Speed** rises smoothly and levels off around **1,190 rad/s (~11,300 rpm)**:
+  the no-load speed, where back-EMF almost equals the supply voltage.
+
+### Two time constants
+- Electrical: `L/R = 0.5 ms`. How fast current responds.
+- Mechanical: about **0.1 s**. How fast speed responds (rotor inertia).
+
+They differ by ~200×. A system with dynamics at very different speeds is
+called **stiff**, and motors are a classic example. This matters a lot for
+integration (next section).
+
+---
+
+## 3. Numerical integration
+
+A simulation is: **compute how fast things are changing, step forward a little
+in time, repeat.** The integrator does the "step forward" part.
+
+### Forward Euler
+`x_next = x + dt · f(x)`. Assumes the slope stays constant for the whole step.
+One line, cheap, but inaccurate and can go unstable if `dt` is too big.
+
+### RK4 (classic 4th-order Runge–Kutta)
+Samples the slope four times per step (start, midpoint twice, end) and takes a
+weighted average. About 4× the work per step, but vastly more accurate and
+stable to larger steps.
+
+### Zero-order hold
+Inputs (voltage, load) are held constant across a step, just like a real
+controller holds its PWM output between updates.
+
+### Experiment: where Euler breaks
+Running the open-loop step at larger `dt`:
+
+| dt | Euler error factor per step | Result |
+|---|---|---|
+| 1.0 ms | ≈ −0.99 | Barely stable: zig-zags, slowly dying out |
+| 1.2 ms | ≈ −1.39 | Unstable: zig-zags, growing 39% per step |
+
+Why: if current is slightly too high, the slope says "come down," and Euler
+applies that slope for the full step. If the step is longer than about twice
+the time constant, it overshoots *past* the correct value and lands further off
+on the other side. The error flips sign and grows every step.
+
+Why the plot looked fine early and crazy at the end: the growth is exponential
+(1.39 compounded hundreds of times), and the plot auto-scales to the huge final
+values, flattening the early part.
+
+RK4 survived 1.2 ms and breaks around 1.4 ms for this motor. It has a limit too,
+just a higher one.
+
+### Key lessons
+1. **The fastest dynamics set the step size**, even if you only care about the
+   slow ones. Here the 0.5 ms electrical mode limits the step, though speed
+   changes 200× slower.
+2. **Stable ≠ accurate.** Euler at 1.0 ms doesn't blow up, but it's badly wrong.
+   Rule of thumb for accuracy: `dt ≈ τ_fastest / 10` (≈ 50 µs here).
+3. **In real time you can't just shrink `dt`**: each step must finish computing
+   within `dt` of wall clock. That's why motor-rate HIL often needs FPGAs.
+4. **A broken simulator looks like broken hardware.** Validate the simulator
+   before trusting what it says about the device under test.
+
+---
+
+## 4. Feedback control: the PI controller
+
+### What it does, every control cycle
+1. Measure speed.
+2. `error = setpoint − measured`.
+3. `P = Kp · error`.
+4. `integral += error · dt`, then `I = Ki · integral`.
+5. Output `P + I`, clamped to the supply (±12 V). Hold it until the next cycle.
+
+The controller only sees what a real one would: setpoint and measurement. It
+never reads plant state directly.
+
+### Mental model
+- **P is a spring.** Pushes in proportion to how far off you are *right now*,
+  and forgets the past instantly. At the target, P = 0.
+- **I is a tank.** Error is a pipe that fills the tank while below target and
+  drains it while above. The I term is `Ki × tank level`.
+- **The motor needs a steady voltage** to hold any speed: about speed ÷ 99 V
+  (e.g. ~8 V for 800 rad/s, ~10.1 V for 1000 rad/s), more under load.
+
+### Why P alone isn't enough
+At steady state the motor needs, say, 8 V. With P only, output = `Kp · error`,
+so the only way to produce 8 V is to *have* an error. It settles short of the
+target forever: **steady-state error**. Raising Kp shrinks it but never closes it.
+
+With I: as long as any error remains, the tank keeps filling and the voltage
+rises, until error is exactly zero. Then P = 0 and the tank alone holds the
+8 V. **The tank's final level is set by the motor, not by me:**
+`final integral = needed voltage / Ki`.
+
+### The rule that predicts most behavior
+> The tank level is the area between the setpoint and the speed curve. All area
+> stored *below* the setpoint during the rise, minus area *above* it during any
+> overshoot, must equal what the motor needs at steady state. If the rise stores
+> too much, the excess must be paid back as overshoot.
+
+Anything that makes the rise slow while the error is large (saturation, a
+sluggish motor, high Ki) stores more area → more overshoot.
+
+### Why PI and not PD or PID
+- D reacts to *how fast* the error is changing. It anticipates and damps
+  overshoot caused by momentum. Essential for **position** control.
+- **Speed** control: from voltage to speed the motor acts like a first-order
+  system. It settles without oscillating on its own, so D has nothing to damp.
+- D's costs: it **amplifies measurement noise** (encoder speed is noisy and
+  quantized), and gives a **derivative kick** (a huge spike) when the setpoint jumps.
+- Industry norm: **speed and current loops are PI; position loops are P, PD, or PID.**
+  FOC current loops are PI for the same reason.
+
+### Starting gains
+`Ki / Kp ≈ 1 / τ_mechanical` (≈ 10 for this motor), then pick Kp for the
+response speed wanted. For ~20 ms response: Kp ≈ 0.05, Ki ≈ 0.5.
+
+### Predicting what changes do
+
+| Change | Effect | Why |
+|---|---|---|
+| Kp up | Faster; eventually chatter/oscillation | Stronger spring; sampled controller overcorrects |
+| Kp → 0 | Slow, wave-like overshoot | Only the tank acts, and it lags |
+| Ki up | Error gone faster, more overshoot | Tank fills faster, stores excess area |
+| Ki → 0 | Settles short; sags under load | Nothing supplies the steady voltage |
+| Small step | Clean | Never saturates; loop is linear |
+| Big step, no anti-windup | Pinned at 12 V, big overshoot | Tank fills with unusable demand |
+| Big step, anti-windup | Clean even when clamped | Tank frozen while clamped |
+| Setpoint near 1,190 | Slow final approach | Little voltage headroom |
+| Load applied | PI: dip then recover. P: permanent sag | Motor needs more voltage; tank refills |
+| Controller rate down | High Kp unstable sooner | Acting on staler information |
+
+---
+
+## 5. Saturation and integrator windup
+
+### Saturation
+The controller asks for more than the hardware can deliver, so the output is
+stuck at its limit. P + I = 40 V → output is 12 V. Like flooring the gas pedal:
+wanting more doesn't help. While saturated, **the feedback loop is effectively
+cut**: the output doesn't change no matter what the error does.
+
+In plots: flat sections sitting exactly at ±12 V.
+
+### Windup (Kp 0.05, Ki 0.5, 0 → 800 rad/s, no anti-windup)
+- t = 0: error 800, P alone asks for 40 V; output clamps to 12 V.
+- 0–0.11 s: motor climbs at full voltage. Error stays large, so the tank fills,
+  but none of it does anything (already at 12 V). Storing demand the supply
+  can't deliver.
+- ~0.11 s, speed reaches 800: P = 0, but I alone asks for ~18 V (motor needs ~8 V).
+  Output stays at 12 V and the motor keeps accelerating **past** the target.
+- The tank only drains while speed is above 800, so the motor must stay above
+  target until I falls from ~18 V to ~8 V. Big overshoot, slow sag back.
+
+Analogy: pushing a stuck car harder and harder; when it breaks free, all that
+pent-up effort shoves it way past where you wanted it.
+
+### Anti-windup: conditional integration
+Each cycle: compute a *candidate* integral and the unclamped output it would
+give. Commit the candidate **unless** the output is past a limit *and* the
+error would push it further past. Otherwise **freeze** the integral (keep its
+old value). Allowing integration when the error reverses lets the controller
+recover from an overshoot.
+
+Alternative: **integral clamping** (limit the integral so the I term alone can't
+exceed the output limits).
+
+### The bug I hit: resetting instead of freezing
+My first version set `integral = 0` whenever the output saturated. Symptoms at
+1000 rad/s:
+- Sudden vertical drops in voltage, each landing at exactly `Kp × error`
+  (e.g. 0.02 × 170 ≈ 3.4 V): the I term wiped out, only P left.
+- **Negative current** (−4.5 A): applied voltage fell below the back-EMF
+  (~8 V), so the motor briefly acted as a generator and braked itself.
+- A sawtooth: refill → saturate → wipe → repeat. Settled in ~0.29 s instead of ~0.18 s.
+- 100 rad/s looked perfect because it never saturated, so the bug never ran.
+
+**Lesson:** the integral is real information (the voltage the motor needs).
+Anti-windup should stop it *growing*, never erase it. Tested by: build up an
+integral, force saturation, assert the integral is unchanged (not zero).
+
+### Why this matters for HIL
+Every real actuator has limits (driver voltage/current, throttle travel, steering
+stops), so any PI loop can wind up. Symptoms in the wild: cruise control
+overshooting after a hill, a drone lurching after a hard maneuver. Driving a
+controller into its limits, safely and repeatably, is a core HIL test.
+
+---
+
+## 6. Multi-rate simulation
+
+- The **plant** steps at 50 µs (set by its fastest dynamics, for accuracy).
+- The **controller** updates at 1 kHz (what a real MCU speed loop might run at).
+- So each controller update spans 20 plant steps, with the voltage **held
+  constant** in between (zero-order hold), exactly like a real PWM output.
+
+This is the exact shape of the future HIL rig: a fast plant simulation and a
+slower real controller.
+
+Python gotcha in the loop: `lambda x, v=v, t_load=t_load: derivatives(...)`. The
+default arguments freeze the *current* values into the lambda. Without them,
+Python looks up `v` later and could grab the wrong value.
+
+Future realism to add: one-sample controller delay (measure, compute, then
+apply), sensor noise, encoder quantization.
+
+---
+
+## 7. Fault injection: the frozen sensor
+
+**Fault:** at `--fault-time`, the speed sensor sticks at its last reading (loose
+encoder cable, hung sensor firmware, a message that stops updating). The real
+motor carries on; the controller keeps acting on the stuck number.
+
+**Where it lives:** in the signal path *between* plant and controller, not
+inside either. In a real rig this is the I/O layer. The controller must not know.
+
+Results (setpoint 500, Kp 0.05, Ki 0.5):
+
+| Run | What happened | Why |
+|---|---|---|
+| A: freeze at steady state (reading ≈ 495) | Nothing visible at first, then slow upward drift (~546 rad/s by 0.6 s), eventually to full speed | Small error that never goes away → I term slowly climbs |
+| B: freeze, then load hits | Motor sags to ~364 rad/s; controller does nothing | Frozen reading still says 495; feedback is gone |
+| C: freeze during spin-up (reading ≈ 304) | Fast runaway to ~1,180 rad/s, more than double the target | Big constant error → I climbs → saturates at 12 V |
+
+**Lessons:**
+- Same fault, very different symptoms depending on *when* it happens. The
+  slow, silent version (A) is the most dangerous.
+- A PI controller trusts its sensor completely. Real firmware needs
+  **plausibility checks** ("voltage changed a lot but speed didn't move",
+  "reading hasn't changed in 50 ms"). Testing those under injected faults is a
+  main job of HIL.
+
+---
+
+## 8. Real-time execution
+
+Up to Milestone 1, time was fake: the loop ran as fast as the computer could.
+In HIL, the plant must advance **exactly in step with the wall clock**: 1 ms of
+simulated motor every 1 ms of real time. The **executive** is the loop that
+wakes up each period, runs one step, and waits for the next deadline.
+
+### Absolute vs relative deadlines
+- **Relative** ("do work, then sleep one period"): every step takes period + work
+  + sleep error, and errors **accumulate**. Measured: 5,000 × 1 ms steps took
+  **7.2 s** instead of 5 s. A simulated motor would run at ~70% of real speed.
+- **Absolute** (step k due at `start + k × period`): a late step doesn't push the
+  next one later. Measured drift: **+0.1 ms over 5 s**.
+- Rule: **always schedule real-time loops on absolute deadlines.**
+
+### Sleep vs spin vs hybrid (1 ms period, my Windows machine)
+
+| Mode | Median late | p99 | Max | CPU |
+|---|---|---|---|---|
+| sleep | 128 µs | 574 µs | 731 µs | Low |
+| spin (busy-wait) | 0.2 µs | 0.8 µs | 22 µs | One full core |
+| hybrid, 300 µs window | 0.3 µs | 308 µs | 358 µs | Medium |
+| hybrid, 800 µs window | 0.3 µs | 0.8 µs | 775 µs (one rare event) | Medium |
+
+- `time.sleep()` hands the CPU to the OS, which wakes you whenever it gets around to it.
+- Spinning checks the clock constantly: precise, but burns a core.
+- **Hybrid:** sleep until just before the deadline, then spin. The spin window
+  must be **bigger than the worst sleep oversleep**. With 300 µs it wasn't
+  (sleep overslept up to ~730 µs), and the p99 lateness ≈ oversleep − 300. With
+  800 µs it matched spin.
+- Hybrid's occasional big max: it gives the CPU back, so once in a while the OS
+  returns it late. That's the price of saving CPU.
+
+### Jitter and overruns
+- **Jitter:** variation in when each step actually starts.
+- **Overrun:** a step not finished before the next one was due. In HIL, a failed test.
+- Size systems by the **worst case (max, p99)**, not the average. One late step
+  is enough to fool the controller.
+
+### Compute budget (the motor in the real-time loop)
+Each 1 ms tick: one controller update + 20 RK4 plant steps.
+
+| Setting | Compute (median / max) | Budget used | Overruns |
+|---|---|---|---|
+| 1 kHz, 50 µs plant | 308 / 750 µs | 31% / 75% | 0 |
+| 5 kHz, 50 µs plant | 63 / 189 µs | 31% / 94% | 0 (no safety margin) |
+| 1 kHz, 10 µs plant | 1,500 / 3,383 µs | 150% / 338% | 2000 / 2000 |
+
+- At 10 µs every tick overran, and the loop fell 0.5 ms further behind each tick:
+  over a second behind by the end. The plots still *looked* normal; only the
+  timing data revealed it wasn't real time. Real HIL systems **abort on overrun**.
+- Spikes in compute time (identical math every tick) come from the OS
+  interrupting mid-computation or CPU frequency changes.
+- Where the 300 µs goes: 80 calls to `derivatives()` per tick, each creating a
+  tiny numpy array. Numpy has microseconds of overhead per small array. First
+  thing to optimize if I need speed.
+
+### The two ways real-time fails
+1. **The OS steals time** (jitter, spikes). Fixed with real-time operating
+   systems (e.g. PREEMPT_RT Linux), core isolation, dedicated hardware.
+2. **The math takes too long** (compute). Fixed with faster code (C++/Rust,
+   avoiding allocation), simpler models, or FPGAs.
+
+**My rig's operating point: 1 kHz controller, 50 µs plant step.**
+
+---
+
+## 9. Debugging lessons
+
+- **Check the simulator before blaming the device.** Euler instability and the
+  sawtooth anti-windup bug both looked like plausible physical behavior.
+- **Look for fingerprints in the numbers.** Every voltage drop landing at exactly
+  `Kp × error` pinned the bug to the integral being zeroed.
+- **Small tests can hide bugs.** 100 rad/s never saturated, so the broken
+  saturation code never ran. Test the edges.
+- **Python truthiness bug:** `frozen = args.fault_time is not None` made `frozen`
+  a bool, so the "capture once" check (`if frozen is None`) never fired and the
+  controller was fed `True`, which Python treats as **1**. Every fault would
+  have looked like a runaway. Initialize "not captured yet" as `None`.
+- **Plot internal state, not just outputs.** Plotting the P and I terms
+  separately makes windup and load recovery obvious.
+
+---
+
+## 10. Interview questions
+
+**What is HIL testing and why use it?**
+Real controller hardware connected to a real-time simulation of its plant.
+Tests real firmware without the real system, enables safe fault injection, and
+makes tests repeatable and automatable.
+
+**MIL vs SIL vs PIL vs HIL?**
+Progressively replacing simulation with reality: model controller → real code
+on a PC → real code on the real MCU over a digital link → real board with real
+electrical signals.
+
+**Why must a HIL simulator be real-time and fixed-step?**
+The real controller runs on the wall clock, so the plant must too. Fixed steps
+give predictable timing. Variable-step solvers can't guarantee a deadline.
+
+**How do you choose the simulation step size?**
+From the fastest dynamics: about a tenth of the fastest time constant for
+accuracy, and well under the stability limit of the integrator. Then check the
+computer can compute a step within that time, in the worst case.
+
+**Euler vs RK4?**
+Euler: one slope per step, cheap, unstable when `dt` approaches the fastest
+time constant. RK4: four slopes per step, much more accurate and stable to
+larger steps. Stability and accuracy are different things.
+
+**What is a stiff system?**
+Dynamics at very different speeds (motor: 0.5 ms electrical, 0.1 s mechanical).
+The fast mode limits the step even if you care about the slow one.
+
+**Why PI for speed control instead of PID?**
+Speed from voltage is roughly first order and doesn't oscillate on its own, so
+D adds little, while amplifying measurement noise and kicking on setpoint
+steps. Position loops, with momentum, benefit from D.
+
+**What does the integral term do? Why is there steady-state error without it?**
+It supplies the steady output needed at zero error. With P only, nonzero output
+requires nonzero error, so the system settles short.
+
+**What is integrator windup and how do you prevent it?**
+While the actuator is saturated, the integral keeps accumulating demand that
+can't be delivered, causing overshoot when the system comes out of saturation.
+Prevent with conditional integration (freeze while saturated unless the error
+would unwind it) or integral clamping. Never reset it to zero.
+
+**How would you test a controller's response to a sensor failure?**
+Inject the fault in the signal path between plant and controller (frozen,
+stuck at zero, noisy, dropped messages), at different operating points, and
+check the firmware detects it and reaches a safe state. Timing of the fault
+matters: a freeze at steady state can cause a slow silent runaway.
+
+**Absolute vs relative deadlines?**
+Relative deadlines accumulate timing error and drift; absolute deadlines
+(start + k × period) self-correct. Real-time loops use absolute.
+
+**What causes jitter, and what's an overrun?**
+Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.
+Overrun: a step not completed before the next is due; in HIL, the test is invalid.
+
+**How do you make a real-time loop more deterministic?**
+Absolute deadlines, busy-wait/hybrid waiting, no allocation or blocking I/O in
+the loop, real-time OS, CPU core isolation, faster language, or FPGA for very
+fast loops. Measure worst case, not average.
+
+---
+
+*Keep adding to this as the project goes. Each new milestone gets its own
+section, with the concepts, the experiments, the numbers, and what surprised me.*

@@ -33,6 +33,7 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
 - When something could matter for real-time behavior later (allocation in the loop,
   blocking I/O, variable timesteps), call it out even if we're offline for now.
 
+
 ## Architecture rules
 
 - `plant/`: pure functions. `derivatives(state, inputs, params) -> dstate`.
