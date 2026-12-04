@@ -124,4 +124,12 @@ python scripts\measure_timing.py --mode spin ==
   overruns (late by > 1 period): 0 / 5000
   wall time 5.000 s vs ideal 5.000 s  (drift +0.0 ms)
 python scripts\measure_timing.py --mode hybrid == 
+  mode=hybrid  period=1000 us  deadlines=absolute
+  lateness: median      0.3 us   p99    307.7 us   max    358.3 us
+  overruns (late by > 1 period): 0 / 5000
+  wall time 5.000 s vs ideal 5.000 s  (drift +0.0 ms)
+  
+  Hybrid is best for CPU usage and latency, just need to make sure the spind window is big enough 
+  to catch the worst oversleeping period.
+  
 """
