@@ -7,14 +7,19 @@ Runs the DC motor on the FixedStepExecutive at --ctrl-hz. Every tick:
 
 So the controller's answer to tick k's measurement is applied from tick k+1 on:
 a one-tick delay, exactly like a real controller that samples, computes, and
-then updates its PWM. If the controller falls behind or stops, the plant keeps
-running in real time on the last voltage it received, and the latency plot shows it.
+then updates its PWM.
+
+Comm-loss watchdog: if no fresh command has arrived for --watchdog-ms, the
+power stage drops to its safe state (0 V) until commands resume. Without it,
+a dead controller leaves the last voltage applied forever. --watchdog-ms 0
+disables it, to reproduce that failure.
 
 Start sil_controller.py FIRST, then this, in a second terminal.
 
 Usage:
     python scripts/sil_plant.py
     python scripts/sil_plant.py --t-end 5 --load 0.02 --load-time 2
+    python scripts/sil_plant.py --t-end 8 --load-time 5 --watchdog-ms 0
 """
 
 import argparse
@@ -36,6 +41,12 @@ def main() -> None:
     ap.add_argument("--load", type=float, default=0.02, help="load torque step [N*m]")
     ap.add_argument("--load-time", type=float, default=1.5, help="when the load hits [s]")
     ap.add_argument("--spin-us", type=float, default=800.0, help="hybrid spin window [us]")
+    ap.add_argument(
+        "--watchdog-ms",
+        type=float,
+        default=20.0,
+        help="comm-loss timeout before going to 0 V [ms] (0 = disabled)",
+    )
     ap.add_argument("--port", type=int, default=5005, help="port this process listens on")
     ap.add_argument("--ctrl-port", type=int, default=5006, help="port the controller listens on")
     args = ap.parse_args()
@@ -44,23 +55,33 @@ def main() -> None:
     substeps = max(1, round(tick_dt / args.plant_dt))
     plant_dt = tick_dt / substeps
     n = int(round(args.t_end / tick_dt))
+    wd_ticks = round(args.watchdog_ms / 1000 / tick_dt) if args.watchdog_ms > 0 else None
 
     p = DCMotorParams()
     link = UdpEndpoint(local_port=args.port, remote_port=args.ctrl_port)
     x = np.zeros(2)
-    v = 0.0  # voltage currently applied (0 until the first command arrives)
+    v_cmd = 0.0  # last voltage commanded by the controller
+    v = 0.0  # voltage actually applied by the power stage
     last_cmd_seq = -1
     speed = np.zeros(n)
     v_log = np.zeros(n)
     age = np.full(n, np.nan)  # how many ticks old the applied command is
+    tripped = np.zeros(n, dtype=bool)  # watchdog holding the output at 0 V
 
     def step(k: int) -> None:
-        nonlocal x, v, last_cmd_seq
+        nonlocal x, v, v_cmd, last_cmd_seq
         data = link.recv_latest()
         if data is not None:
-            last_cmd_seq, v = COMMAND.unpack(data)
+            last_cmd_seq, v_cmd = COMMAND.unpack(data)
         if last_cmd_seq >= 0:
             age[k] = k - last_cmd_seq
+
+        # Watchdog: a command older than the timeout (or none at all yet) is not trusted.
+        if wd_ticks is None:
+            tripped[k] = False
+        else:
+            tripped[k] = last_cmd_seq < 0 or (k - last_cmd_seq) > wd_ticks
+        v = 0.0 if tripped[k] else v_cmd
 
         t = k * tick_dt
         link.send(SENSOR.pack(k, t, x[1]))
@@ -92,17 +113,36 @@ def main() -> None:
             f"  command age: median {np.median(got):.0f} ticks, max {got.max():.0f} ticks, "
             f"{stale} ticks used a command older than 1 tick"
         )
+    if wd_ticks:
+        print(
+            f"  watchdog ({args.watchdog_ms:g} ms): output forced to 0 V "
+            f"for {int(tripped.sum())} of {n} ticks"
+        )
 
     t = np.arange(n) * tick_dt
     fig, axs = plt.subplots(3, 1, sharex=True, figsize=(9, 7))
+    for ax in axs:
+        ax.fill_between(
+            t,
+            0,
+            1,
+            where=tripped,
+            color="r",
+            alpha=0.12,
+            transform=ax.get_xaxis_transform(),
+            label="watchdog tripped",
+        )
     axs[0].plot(t, speed)
     axs[0].set_ylabel("speed [rad/s]")
+    if tripped.any():
+        axs[0].legend(loc="lower right")
     axs[1].plot(t, v_log)
     axs[1].set_ylabel("voltage applied [V]")
     axs[2].plot(t, age, drawstyle="steps-post")
     axs[2].set_ylabel("command age [ticks]")
     axs[2].set_xlabel("time [s]")
-    fig.suptitle(f"SIL over UDP: {args.ctrl_hz:g} Hz, overruns {log.overruns}/{n}")
+    wd_txt = f"watchdog {args.watchdog_ms:g} ms" if wd_ticks else "watchdog OFF"
+    fig.suptitle(f"SIL over UDP: {args.ctrl_hz:g} Hz, {wd_txt}, overruns {log.overruns}/{n}")
     plt.tight_layout()
     plt.show()
 
