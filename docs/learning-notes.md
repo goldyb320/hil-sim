@@ -14,6 +14,7 @@ forgotten, and for interview prep. Newest milestone at the bottom.
 7. [Fault injection: the frozen sensor](#7-fault-injection-the-frozen-sensor)
 8. [Real-time execution: deadlines, jitter, and compute budget](#8-real-time-execution)
    - [8b. Two processes over UDP, and the comm-loss watchdog](#8b-two-processes-over-udp-sil)
+   - [8c. Run logging, and comparing runs](#8c-run-logging-and-comparing-runs)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -479,6 +480,76 @@ Choosing the safe state and verifying the trip time is a textbook HIL test.
 
 ---
 
+## 8c. Run logging, and comparing runs
+
+Until now every result vanished when the plot window closed. Now every
+`sil_plant.py` run is saved automatically (`src/hil_sim/runlog.py`), and
+`scripts/plot_run.py` replots or overlays any saved runs. Logs live in
+`logs/`, which is git-ignored.
+
+**Each run gets its own folder:** `logs/<timestamp>_sil_plant[_<tag>]/`
+- `data.csv`: one row per tick, one column per signal, units in the names
+  (`t_s`, `omega_rad_s`, `i_a`, `v_cmd`, `v_applied`, `cmd_age_ticks`,
+  `watchdog_tripped`, `lateness_us`, `compute_us`). Opens in Excel.
+- `meta.json`: how the data was made: every argument, the **git commit** and
+  whether there were uncommitted changes, the time, and summary numbers
+  (overruns, compute, commands received, watchdog ticks, final speed).
+
+**Why log the context, not just the numbers:** a CSV is meaningless a week
+later unless you know what produced it. The git commit makes a run
+reproducible: check out that commit and rerun it.
+
+**Never write files inside the real-time loop.** Disk writes can stall for
+milliseconds and cause overruns. The loop only fills preallocated arrays;
+the file is written once, after the run. Real HIL rigs do the same: record in
+memory during the test, store outside the real-time path.
+
+**Distributed-system lesson:** the saved settings don't include Kp or Ki,
+because the gains live in the *controller* process and the plant only knows
+its own settings. Labeled runs with `--tag` for now. Real rigs have every
+component report its configuration into one shared log.
+
+Commands:
+```
+python scripts/sil_plant.py --tag kp005 --no-plot   # run and save, no plot
+python scripts/plot_run.py --last 2 --info          # overlay last 2 runs + print settings
+python scripts/plot_run.py logs/<run1> logs/<run2>  # overlay specific runs
+```
+
+### Experiment: Kp 0.05 vs Kp 0.15 (Ki 0.5 for both, setpoint 500, load at 1.5 s)
+
+![Kp 0.05 vs Kp 0.15](images/compare-kp005-vs-kp015.png)
+
+*Both runs: command age flat at 1 tick, so the differences are purely tuning.*
+
+**The rise is identical at first.** For ~50 ms both are saturated at 12 V, and
+while the output is pinned the gain doesn't matter: 12 V is 12 V. **The
+actuator limit, not the tuning, sets the speed of big moves.** They differ in
+when they leave saturation: P alone exceeds 12 V until error < 12 / Kp.
+- Kp 0.05: leaves at error 240 → eases off at ~260 rad/s.
+- Kp 0.15: leaves at error 80 → full voltage until ~420 rad/s, then a sharp corner.
+
+**Kp 0.15 has a slow tail.** It reaches ~470 rad/s fast, then creeps the last
+30 rad/s over ~0.5 s, and its voltage undershoots to ~4.9 V before climbing
+back to 5 V. Cause: the gain *ratio*. Rule of thumb Ki/Kp ≈ 1/τ_mech ≈ 10.
+- Kp 0.05, Ki 0.5 → ratio 10, matched to the motor: smooth arrival.
+- Kp 0.15, Ki 0.5 → ratio 3.3: integral relatively too weak. P does the fast
+  part, then the leftover error closes only at the integral's pace
+  (time constant ≈ Kp/Ki ≈ 0.3 s).
+- **Raising Kp without raising Ki = fast start, long slow tail.** Classic tuning mistake.
+
+**Kp 0.15 rejects the load far better.** At 1.5 s: Kp 0.05 dips to ~470 rad/s;
+Kp 0.15 barely moves (~488) and recovers almost at once. Higher Kp = stiffer
+loop: the same speed drop gets 3× the corrective voltage instantly, before
+the integral acts. **Disturbance rejection is usually the main reason to raise Kp.**
+
+**Takeaway:** "better tuning" depends on what you care about (settling vs
+disturbance rejection), and you answer it with logged evidence, not memory.
+Untested next step: Kp 0.15 with Ki 1.5 (ratio back to 10) should keep the fast
+rise and load rejection without the tail, possibly with a small overshoot.
+
+---
+
 ## 9. Debugging lessons
 
 - **Check the simulator before blaming the device.** Euler instability and the
@@ -493,6 +564,11 @@ Choosing the safe state and verifying the trip time is a textbook HIL test.
   have looked like a runaway. Initialize "not captured yet" as `None`.
 - **Plot internal state, not just outputs.** Plotting the P and I terms
   separately makes windup and load recovery obvious.
+- **`OSError: [WinError 10048] Only one usage of each socket address`:** the
+  port is already taken, usually by an old copy of the controller still
+  waiting. Stop it with Ctrl+C, or find it with `netstat -ano | findstr :5006`
+  and `taskkill /PID <pid> /F`. Run plant/controller pairs strictly one after
+  another, waiting for the controller to print "exiting".
 
 ---
 
@@ -563,6 +639,19 @@ whether loads can move the system. HIL verifies the trip time and the resulting 
 TCP retransmits lost packets, so one loss can stall newer data behind it. In a
 control loop, late data is worse than lost data; UDP delivers the newest data
 or nothing, and sequence numbers let the receiver detect staleness or loss.
+
+**Why does raising Kp sometimes not make a step response faster?**
+For large steps the output saturates at the actuator limit, and while it's
+pinned the gain is irrelevant; the limit sets the speed. Raising Kp only
+changes when it leaves saturation and how it finishes. Raising Kp without
+raising Ki can even make settling slower (a slow integral-limited tail),
+though it improves disturbance rejection.
+
+**What do you log in a test run, and why?**
+Every signal per tick, plus the context: all settings, the code version (git
+commit, dirty or not), and summary results, so any run can be reproduced and
+compared later. Logging happens in memory during the real-time loop; files
+are written after, since disk I/O can block.
 
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.
