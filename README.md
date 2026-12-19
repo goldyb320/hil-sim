@@ -9,6 +9,7 @@ the first device under test will be a simple motor controller.
 **Status:** Milestones 1 (MIL), 2 (SIL) and 3 (operator interface) done; next is
 Milestone 4 (PIL, controller on a real microcontroller). See `docs/roadmap.md`.
 
+- **`docs/user-guide.md`: how to install, run and use the simulator (start here)**
 - `docs/learning-notes.md`: what each piece does, why, experiment results, interview prep
 - `docs/glossary.md`: terminology
 - `docs/decisions/`: design decision records

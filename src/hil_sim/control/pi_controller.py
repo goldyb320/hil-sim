@@ -13,12 +13,12 @@ class PIController:
     ki: float
     output_min: float
     output_max: float
-    integral: float = 0.0
+    i_term: float = 0.0
     last_p: float = 0.0
     last_i: float = 0.0
 
     def reset(self) -> None:
-        self.integral = 0.0
+        self.i_term = 0.0
         self.last_p = 0.0
         self.last_i = 0.0
 
@@ -33,17 +33,17 @@ class PIController:
         p_term = self.kp * error
 
         # Propose the new integral, but don't commit it yet.
-        candidate = self.integral + error * dt_s
-        unclamped = p_term + self.ki * candidate
+        candidate = self.i_term + self.ki * error * dt_s
+        unclamped = p_term + candidate
 
         # Would integrating push us further into a limit we're already past?
         pushing_high = unclamped > self.output_max and error > 0
         pushing_low = unclamped < self.output_min and error < 0
         if not (pushing_high or pushing_low):
-            self.integral = candidate
-        # else: keep self.integral exactly as it was (frozen)
+            self.i_term = candidate
+        # else: keep self.i_term exactly as it was (frozen)
 
-        i_term = self.ki * self.integral
+        i_term = self.i_term
         output = min(max(p_term + i_term, self.output_min), self.output_max)
 
         self.last_p = p_term

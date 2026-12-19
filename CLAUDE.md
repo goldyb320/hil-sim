@@ -56,6 +56,10 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
 - Scenarios (`scenarios/`) drive the rig through its normal control channels and
   judge the plant's full-rate run log with `hil_sim/checks.py`. Anchor checks on when
   things actually changed in the log (`changed_at`), not on the scheduled time.
+- SENSOR packets carry speed, motor current (`i_a`) and bus voltage (`v_bus`). The
+  controller uses `v_bus` as its output limit every tick.
+- `scenarios/rig.py` checks rig health before any verdict (controller didn't crash,
+  answered >= 90% of ticks), so a broken rig can't make a test pass.
 - Faults are injected in the plant process (`io/faults.py`), in the signal path
   between motor and controller. The plant model stays honest physics; the
   controller never knows a fault is active. Log both true and measured speed.
@@ -88,13 +92,17 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
 ## Keep the docs current
 
 After each step, update: `docs/roadmap.md` (tick items), the "Current status" line
-below, `README.md` if what the project can do changed, and `docs/learning-notes.md`
-(concepts, experiments with real numbers, debugging lessons, interview questions).
+below, `README.md` if what the project can do changed, `docs/user-guide.md` (commands,
+options, dashboard controls, ports, troubleshooting) whenever how to *use* the rig
+changes, and `docs/learning-notes.md` (concepts, experiments with real numbers,
+debugging lessons, interview questions).
 
 ## Current status
 
 Milestones 1 (MIL), 2 (SIL) and 3 (operator interface: dashboard, live controls,
 fault injection, scrollable history, scripted pass/fail scenarios) done. Next:
-Milestone 4 (PIL, controller on a real MCU). Open controller exercises for Ben
-(bumpless Ki, supply-aware anti-windup, sensor plausibility checks) are listed in
-`docs/roadmap.md` and guarded by strict-xfail scenarios.
+Milestone 4 (PIL, controller on a real MCU; Ben has an ESP32 dev board, no CAN
+adapter, so the link is USB serial). Controller exercises: bumpless Ki and
+bus-voltage-aware anti-windup done (scenarios enforce them); sensor plausibility
+check (frozen speed reading, via a current/voltage consistency check) still open
+and guarded by a strict-xfail scenario.

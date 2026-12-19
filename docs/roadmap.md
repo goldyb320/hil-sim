@@ -30,9 +30,12 @@
 ### Controller exercises (Ben, in `control/`), found by the rig
 Each has a strict-xfail scenario in `scenarios/test_scenarios.py`; when a fix works,
 the scenario XPASSes and pytest flags it: remove the xfail mark.
-- [ ] Bumpless gain changes: changing Ki live shouldn't kick the output
-- [ ] Anti-windup that knows the real voltage limit (supply sag winds up the integral)
+- [x] Bumpless gain changes: the controller stores the I term in volts (Ki·e·dt),
+      so changing Ki no longer kicks the output (was +5.05 V)
+- [x] Anti-windup that knows the real voltage limit: plant sends bus voltage and
+      motor current in SENSOR; controller uses ±v_bus as its limits every tick
 - [ ] Sensor plausibility checks: detect a frozen/stuck speed reading and go safe
+      (plan: residual V − R·i − Ke·ω_meas from the new current measurement)
 
 ## Milestone 4: PIL (next)
 - [ ] Controller on a real MCU, talking to the sim over serial or CAN

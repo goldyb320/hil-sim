@@ -149,6 +149,7 @@ class Rig:
                     send()
                     last_send = now
             out, err = plant.communicate()
+            ctrl_crashed = ctrl.poll() not in (None, 0)
         finally:
             for proc in (plant, ctrl):
                 if proc.poll() is None:
@@ -157,6 +158,12 @@ class Rig:
             telem.close()
             to_ctrl.close()
             to_plant.close()
+        ctrl_err = ctrl.stderr.read() if ctrl.stderr else ""
+
+        # Rig health first: a scenario judged on a broken rig can pass for the wrong
+        # reason (a motor that never ran can't overshoot). Fail loudly instead.
+        if ctrl_crashed:
+            raise RuntimeError(f"controller crashed (exit {ctrl.returncode}):\n{ctrl_err}")
 
         match = re.search(r"saved run to (\S+)", out)
         if plant.returncode != 0 or not match:
@@ -164,4 +171,10 @@ class Rig:
         if next_event < len(events):
             raise RuntimeError(f"run ended before event at t={events[next_event].t:g} s")
         self.last = Recording.load(REPO / match.group(1))
+        received = self.last.summary().get("commands_received", 0)
+        if received < 0.9 * self.last.meta.get("samples", 1):
+            raise RuntimeError(
+                f"rig unhealthy: only {received} controller commands for "
+                f"{self.last.meta.get('samples')} ticks; is the controller working?\n{ctrl_err}"
+            )
         return self.last

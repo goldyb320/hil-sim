@@ -54,6 +54,8 @@ def main() -> None:
         if data is None:
             break  # plant stopped (or never started)
         seq, _t_s, omega, i_a, v_bus = SENSOR.unpack(data)
+        ctrl.output_min = -v_bus
+        ctrl.output_max = v_bus
         v = ctrl.update(setpoint, omega, dt)
         link.send(COMMAND.pack(seq, v, setpoint, ctrl.kp, ctrl.ki))
         count += 1

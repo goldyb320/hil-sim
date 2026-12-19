@@ -19,6 +19,7 @@ forgotten, and for interview prep. Newest milestone at the bottom.
    - [8e. Live controls, and bumpless gain changes](#8e-live-controls-and-bumpless-gain-changes)
    - [8f. Fault injection from the dashboard](#8f-fault-injection-from-the-dashboard)
    - [8g. Scripted scenarios: the rig as a test bench](#8g-scripted-scenarios-the-rig-as-a-test-bench)
+   - [8h. Fixing the controller: bumpless Ki and bus-aware anti-windup](#8h-fixing-the-controller-bumpless-ki-and-bus-aware-anti-windup)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -758,7 +759,8 @@ actually got. Offline checks with the same controller:
 Anti-windup is only as good as the controller's knowledge of the real limit.
 Real drives measure the bus voltage and use it as the limit, or feed the
 actually-applied voltage back into the integrator (back-calculation).
-Open exercise in `control/`.
+**Fixed since** (see 8h): the controller now receives the bus voltage and uses it
+as its limit, so during a sag it commands the sag voltage, not 12 V.
 
 ### Cut command link (at 800 rad/s)
 
@@ -878,6 +880,51 @@ anti-windup keeps the integral from overfilling.
 
 ---
 
+## 8h. Fixing the controller: bumpless Ki and bus-aware anti-windup
+
+Two of the three gaps the rig found are fixed, and their scenarios now pass and
+are enforced (xfail marks removed). Result: **6 passed, 1 xfailed** (the
+remaining one is the frozen-sensor check).
+
+### Bumpless Ki
+- **Before:** stored the raw integral ∫e·dt and output `Ki × integral`. That
+  stored number only means "the right voltage" for the Ki it was built with;
+  doubling Ki at steady state doubled the I term instantly (**+5.05 V kick**).
+- **After:** store the **I term itself in volts**: each tick add `Ki·e·dt`.
+  Changing Ki only changes how fast it grows from now on. Anti-windup is the same
+  idea: propose `i_term + Ki·e·dt`, commit unless it pushes further past a limit.
+- When Ki is constant the two forms are mathematically identical, so nothing
+  else changed (all other scenarios still pass).
+- Unit test: hold `i_term = 5.0` at zero error, change Ki 0.5 → 1.0, output stays
+  5.0 (old code: 10.0). Existing test expectations changed from ∫e·dt to Ki·∫e·dt.
+
+### Anti-windup that knows the real limit
+- **Before:** limits fixed at ±12 V; during a supply sag the controller thought
+  it had headroom, the integral kept filling, 9.1% overshoot after recovery.
+- **The missing piece was information, not logic.** The plant now sends two more
+  measurements every real drive has, in every SENSOR packet: **bus voltage**
+  (`v_bus`: 12 V, or the sag value) and **motor current** (`i_a`, for the
+  frozen-sensor check next).
+- **Fix (two lines):** before each update, `ctrl.output_min, ctrl.output_max =
+  -v_bus, v_bus`. During a sag the controller sees it's at its limit at once and
+  the existing anti-windup freezes the I term at the ~5 V it already held.
+
+### Lesson: tests that pass for the wrong reason
+The first scenario run after the change had a one-letter typo (`crtl` for
+`ctrl`): the controller crashed on its first packet, so **no controller ran in
+any scenario**. The plant alone, watchdog tripped, held 0 V. Results:
+- 3 failures with strange numbers ("setpoint never changed", "speed dipped
+  139.4%" = motor back-driven to −197 rad/s by the load, "jitter 0.00 V"),
+- but also **two XPASSes and one pass**: a motor that never spins can't
+  overshoot, 0 V looks "safe", and a watchdog already tripped "trips in 0 ms".
+
+A check is only meaningful if the system under test was actually running. Fix:
+`scenarios/rig.py` now checks **rig health before any verdict**: the controller
+must not crash (its error is shown) and must answer ≥ 90% of ticks. Real HIL
+benches do the same (pre-test checks / "bench self-test").
+
+---
+
 ## 9. Debugging lessons
 
 - **Check the simulator before blaming the device.** Euler instability and the
@@ -902,6 +949,13 @@ anti-windup keeps the integral from overfilling.
   CLI (`gh auth login`, then `gh auth setup-git`) or the browser popup from Git
   Credential Manager; clear a stale saved login with
   `cmdkey /delete:git:https://github.com`.
+- **One typo, many symptoms:** `crtl.output_min` crashed the controller on its
+  first packet; every scenario then ran without a controller. When many unrelated
+  checks fail at once, look for one common cause first (here: run the controller
+  alone and read its traceback).
+- **Commit the files, not the zip:** committing `docs/user-guide-update.zip` put
+  the archive in the repo instead of the guide. Extract into the repo folder first,
+  then `git add`.
 - **`OSError: [WinError 10048] Only one usage of each socket address`:** the
   port is already taken, usually by an old copy of the controller still
   waiting. Stop it with Ctrl+C, or find it with `netstat -ano | findstr :5006`
@@ -1047,6 +1101,18 @@ Write the test anyway and mark it as an expected failure with the reason
 (pytest `xfail(strict=True)`). The suite stays green, the gap stays visible, and
 when a fix lands the unexpected pass is flagged so the mark gets removed and the
 requirement is guarded from then on.
+
+**What is the difference between storing ∫e·dt and storing the I term, and why does it matter?**
+Identical while Ki is constant. But `Ki × ∫e·dt` rescales the stored history
+whenever Ki changes, kicking the output; accumulating `Ki·e·dt` (the I term in
+output units) makes gain changes bumpless. It also puts the anti-windup state in
+the same units as the output limits.
+
+**How do you make sure a passing HIL test means something?**
+Verify the rig was healthy before judging: the device under test was running and
+responding, data was recorded, preconditions held (e.g. the motor actually reached
+the setpoint before the disturbance). A dead or disconnected DUT can "pass" checks
+like "no overshoot" or "went to a safe state".
 
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.
