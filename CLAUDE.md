@@ -52,6 +52,9 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
   resent at 10 Hz, and the real-time side only ever polls for them (never blocks).
 - The dashboard keeps the whole run in `history.py` (preallocated numpy arrays) and
   draws a min/max-thinned copy (~1,500 points per series); stats use full-rate data.
+- Scenarios (`scenarios/`) drive the rig through its normal control channels and
+  judge the plant's full-rate run log with `hil_sim/checks.py`. Anchor checks on when
+  things actually changed in the log (`changed_at`), not on the scheduled time.
 - Faults are injected in the plant process (`io/faults.py`), in the signal path
   between motor and controller. The plant model stays honest physics; the
   controller never knows a fault is active. Log both true and measured speed.
@@ -78,6 +81,8 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
 - SIL rig: `python scripts/dashboard.py`, then `python scripts/sil_controller.py`,
   then `python scripts/sil_plant.py --t-end 30 --no-plot` (separate terminals, in that order)
 - Replot runs: `python scripts/plot_run.py`
+- Scenario suite (real time, ~35 s, not in CI): `pytest scenarios` (`-v -s` shows logs/timing).
+  It launches its own controller and plant on ports 5015-5019, so close nothing.
 
 ## Keep the docs current
 
@@ -87,7 +92,8 @@ below, `README.md` if what the project can do changed, and `docs/learning-notes.
 
 ## Current status
 
-Milestones 1 (MIL) and 2 (SIL) done. Milestone 3 (operator interface): step 1
-(live dashboard) and step 2 (live setpoint/gain/load controls) and step 3 (fault injection) done. Next:
-step 4, scripted pass/fail scenarios. Open controller exercises for Ben (bumpless Ki,
-supply-aware anti-windup, sensor plausibility checks) are listed in `docs/roadmap.md`.
+Milestones 1 (MIL), 2 (SIL) and 3 (operator interface: dashboard, live controls,
+fault injection, scrollable history, scripted pass/fail scenarios) done. Next:
+Milestone 4 (PIL, controller on a real MCU). Open controller exercises for Ben
+(bumpless Ki, supply-aware anti-windup, sensor plausibility checks) are listed in
+`docs/roadmap.md` and guarded by strict-xfail scenarios.

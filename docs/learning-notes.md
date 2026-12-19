@@ -18,6 +18,7 @@ forgotten, and for interview prep. Newest milestone at the bottom.
    - [8d. Operator interface: the live dashboard](#8d-operator-interface-the-live-dashboard)
    - [8e. Live controls, and bumpless gain changes](#8e-live-controls-and-bumpless-gain-changes)
    - [8f. Fault injection from the dashboard](#8f-fault-injection-from-the-dashboard)
+   - [8g. Scripted scenarios: the rig as a test bench](#8g-scripted-scenarios-the-rig-as-a-test-bench)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -805,6 +806,63 @@ How it's built, and why:
 
 ---
 
+## 8g. Scripted scenarios: the rig as a test bench
+
+Clicking around the dashboard is exploration. Real HIL benches are used for
+**automated, repeatable tests**: "do this, then this, and check the result meets
+the requirement", run on every firmware change. Step 4 adds that:
+
+```
+pytest scenarios          # ~35 s, runs in real time
+pytest scenarios -v -s    # also prints each run's log folder and overrun %
+```
+
+**How a scenario runs** (`scenarios/rig.py`):
+1. Launches the real `sil_controller.py` and `sil_plant.py` as processes, on their
+   own ports (5015-5019) so a dashboard on the normal ports can stay open.
+2. Watches telemetry for sim time and plays a **timeline**, e.g.
+   `at(1.0, setpoint=800.0)` or `at(1.0, faults=Fault.CMD_LINK_CUT)`, sending the
+   same desired-state messages the dashboard sends.
+3. Loads the plant's **full-rate run log** and checks it (`hil_sim/checks.py`):
+   `changed_at`, `settling_time`, `overshoot_frac`, `min_in`, `first_time`...
+
+**Design choices worth remembering:**
+- **Judge the recorded log, not the telemetry stream.** Telemetry is lossy UDP;
+  the plant's own log has every tick. A dropped packet can't flip a verdict.
+- **Anchor on when things actually happened.** A parameter takes a tick or two
+  to arrive, so checks find the real change time in the log (`changed_at`)
+  instead of trusting the scheduled time.
+- **Requirements are numbers.** "Settles within 2% in 0.3 s, overshoot < 5%" is
+  testable; "responds well" isn't.
+- **Known gaps are tests too.** Requirements the controller doesn't meet yet are
+  `xfail(strict=True)` with the reason. They show as XFAIL (expected). When a fix
+  works, the test passes unexpectedly and strict mode reports **XPASS(strict) as a
+  failure on purpose**, prompting you to remove the mark so it's guarded forever.
+- **Timing is reported, not failed.** Each run warns if > 5% of ticks overran, so
+  a slow laptop is visible without turning every scenario red. Results stay valid
+  because SIL runs in lockstep (8c/laptop discussion).
+- **Not in CI.** Scenarios need real time and a machine that keeps up; GitHub's
+  shared runners don't guarantee that. CI runs the fast unit tests (`tests/`).
+
+### Results (cloud test run with your controller, Kp 0.05, Ki 0.5)
+
+| Scenario | Requirement | Measured | Result |
+|---|---|---|---|
+| Step 500 → 800 | settle < 0.3 s, overshoot < 5%, no trips | 0.131 s, 0%, 0 trips | pass |
+| Load 0.02 N·m at 500 | dip < 8%, recover < 0.5 s, V = 7.05 ± 0.1 | 5.5%, 0.158 s, 7.05 V | pass |
+| Command link cut | trip < 25 ms, 0 V, < 50 rad/s after 1 s | 20 ms, 0 V, 0.02 rad/s | pass |
+| Sensor noise std 10 | V jitter ≈ 0.5 V, speed within 10 rad/s | 0.50 V, 5.6 rad/s | pass |
+| Change Ki 0.5 → 1.0 | kick < 0.5 V | **+5.05 V** | xfail (bumpless) |
+| Supply sag 4 V for 2 s | overshoot < 3% after | **9.1%** (545 rad/s) | xfail (windup) |
+| Frozen sensor + load | hold within 10% or go safe | **303 rad/s, 5.05 V** | xfail (plausibility) |
+
+The three xfails are exactly the gaps the dashboard experiments found, now
+pinned down as requirements with numbers. The 800 rad/s step settles with 0%
+overshoot because the output saturates at 12 V on the way up and the
+anti-windup keeps the integral from overfilling.
+
+---
+
 ## 9. Debugging lessons
 
 - **Check the simulator before blaming the device.** Euler instability and the
@@ -962,6 +1020,18 @@ measured supply as the limit or back-calculate from the applied voltage.
 Decimate for display with a min/max envelope: split the visible range into about
 as many buckets as there are pixels and keep each bucket's min and max. Every-Nth
 sampling aliases (a spike can vanish). Compute statistics from the full-rate data.
+
+**How are HIL tests automated?**
+A test sequencer drives the rig through its normal control interfaces with a
+timeline (setpoints, loads, faults), records everything at full rate, and checks
+the recording against numeric requirements (settling time, overshoot, trip time).
+Tests run on every firmware change; results and logs are archived.
+
+**How do you track a requirement you know the system fails today?**
+Write the test anyway and mark it as an expected failure with the reason
+(pytest `xfail(strict=True)`). The suite stays green, the gap stays visible, and
+when a fix lands the unexpected pass is flagged so the mark gets removed and the
+requirement is guarded from then on.
 
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.

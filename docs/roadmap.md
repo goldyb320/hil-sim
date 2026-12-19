@@ -16,22 +16,25 @@
 - [x] Comm-loss watchdog on the plant/power-stage side
 - [x] Structured logging to file and run comparison (`runlog.py`, `scripts/plot_run.py`)
 
-## Milestone 3: Operator interface (current)
+## Milestone 3: Operator interface (done)
 - [x] Step 1: live read-only dashboard fed by per-tick telemetry (`scripts/dashboard.py`)
 - [x] Step 2: live controls (setpoint, gains, load) sent to the running rig
 - [x] Step 3: fault-injection controls: sensor freeze/offset/noise/packet loss,
       command link cut, supply sag (`io/faults.py`, dashboard fault panel)
 - [x] Dashboard keeps the whole run: scroll back in time, adjustable window, stats for
       the visible stretch (`history.py`)
-- [ ] Step 4: scripted scenarios with pass/fail (pytest-based)
+- [x] Step 4: scripted scenarios with pass/fail (`pytest scenarios`; `scenarios/rig.py`,
+      `hil_sim/checks.py`). The three controller exercises below are xfail scenarios.
 - [x] Controller's setpoint and gains logged with every run (echoed in each COMMAND)
 
 ### Controller exercises (Ben, in `control/`), found by the rig
+Each has a strict-xfail scenario in `scenarios/test_scenarios.py`; when a fix works,
+the scenario XPASSes and pytest flags it: remove the xfail mark.
 - [ ] Bumpless gain changes: changing Ki live shouldn't kick the output
 - [ ] Anti-windup that knows the real voltage limit (supply sag winds up the integral)
 - [ ] Sensor plausibility checks: detect a frozen/stuck speed reading and go safe
 
-## Milestone 4: PIL
+## Milestone 4: PIL (next)
 - [ ] Controller on a real MCU, talking to the sim over serial or CAN
 
 ## Milestone 5: HIL

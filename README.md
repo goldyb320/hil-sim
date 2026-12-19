@@ -6,8 +6,8 @@ The plan is software first (MIL -> SIL), then a real-time executive and operator
 interface, then real hardware (PIL -> HIL). The first plant is a brushed DC motor;
 the first device under test will be a simple motor controller.
 
-**Status:** Milestones 1 (MIL) and 2 (SIL) done; Milestone 3 (operator interface)
-in progress. See `docs/roadmap.md`.
+**Status:** Milestones 1 (MIL), 2 (SIL) and 3 (operator interface) done; next is
+Milestone 4 (PIL, controller on a real microcontroller). See `docs/roadmap.md`.
 
 - `docs/learning-notes.md`: what each piece does, why, experiment results, interview prep
 - `docs/glossary.md`: terminology
@@ -32,6 +32,9 @@ in progress. See `docs/roadmap.md`.
 - **Scroll back through the run:** the dashboard keeps the whole current run; pause
   "follow live" to scrub back, change the window width, and read stats for exactly
   the stretch on screen.
+- **Scripted scenarios:** `pytest scenarios` runs the real rig through timelines (setpoint
+  steps, load steps, faults) and checks the recorded results against requirements, like
+  a HIL test bench. Known controller gaps are tracked as expected failures.
 
 ## Setup (Windows Command Prompt; not WSL)
 
@@ -55,6 +58,7 @@ Mac/Linux: `python3 -m venv .venv`, `source .venv/bin/activate`, then the same `
 | `python scripts\measure_timing.py` | Timing floor of this machine (sleep/spin/hybrid) |
 | `python scripts\run_realtime.py` | Motor + controller in real time, one process |
 | `python scripts\plot_run.py` | Replot or overlay saved runs |
+| `pytest scenarios` | Scripted pass/fail scenarios on the live rig (~35 s, real time) |
 
 **Running the SIL rig with the dashboard** (three terminals, in this order; ports 5005–5009):
 
