@@ -11,13 +11,18 @@ Message formats (little-endian, fixed size):
                                    controller's active setpoint_rad_s, kp, ki
                                    (float64 each), echoed so the plant can log
                                    and report what the controller is really using
-    TELEMETRY plant -> dashboard   seq (uint32), t_s, omega_rad_s, i_a, v_cmd,
-                                   v_applied, t_load_nm, setpoint_rad_s, kp, ki
-                                   (float64 each), cmd_age_ticks (int32, -1 =
-                                   none yet), watchdog_tripped (uint8)
+    TELEMETRY plant -> dashboard   seq (uint32), t_s, omega_rad_s (true),
+                                   omega_meas_rad_s (what the controller was sent),
+                                   i_a, v_cmd, v_applied, t_load_nm,
+                                   setpoint_rad_s, kp, ki (float64 each),
+                                   cmd_age_ticks (int32, -1 = none yet),
+                                   watchdog_tripped (uint8), fault_flags (uint8)
     CTRL_PARAMS dashboard -> controller   setpoint_rad_s, kp, ki (float64 each)
     PLANT_PARAMS dashboard -> plant       load_override (uint8, 0 = use the
-                                          scripted load), t_load_nm (float64)
+                                          scripted load), t_load_nm (float64),
+                                          fault_flags (uint8, see Fault),
+                                          sensor_offset_rad_s, sensor_noise_rad_s,
+                                          sensor_loss_frac, supply_v (float64 each)
 
 Parameter messages carry the complete desired state, not a change ("set Kp to
 0.1", not "raise Kp"). The dashboard resends them several times a second, so a
@@ -30,12 +35,28 @@ can measure how old the data it's using is.
 
 import socket
 import struct
+from enum import IntFlag
 
 SENSOR = struct.Struct("<Idd")
 COMMAND = struct.Struct("<Idddd")
-TELEMETRY = struct.Struct("<IdddddddddiB")
+TELEMETRY = struct.Struct("<IddddddddddiBB")
 CTRL_PARAMS = struct.Struct("<ddd")
-PLANT_PARAMS = struct.Struct("<Bd")
+PLANT_PARAMS = struct.Struct("<BdBdddd")
+
+
+class Fault(IntFlag):
+    """Faults the plant (the simulator) can inject, as bits in fault_flags.
+
+    Sensor faults change what the controller is told; link faults change what
+    gets through; the supply fault changes what the power stage can deliver.
+    """
+
+    SENSOR_FREEZE = 1  # speed reading stuck at its value when the fault started
+    SENSOR_OFFSET = 2  # speed reading = true speed + sensor_offset_rad_s
+    SENSOR_NOISE = 4  # speed reading + Gaussian noise, std sensor_noise_rad_s
+    SENSOR_LOSS = 8  # each sensor packet dropped with probability sensor_loss_frac
+    CMD_LINK_CUT = 16  # controller commands no longer reach the power stage
+    SUPPLY_SAG = 32  # power stage can only deliver +/- supply_v
 
 
 class UdpEndpoint:

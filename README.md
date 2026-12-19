@@ -26,6 +26,12 @@ in progress. See `docs/roadmap.md`.
 - **Live dashboard and control panel:** `scripts/dashboard.py` shows streaming telemetry and
   link/watchdog status, and changes the setpoint, Kp, Ki and load while the motor runs.
   Every run logs the setpoint and gains the controller was actually using.
+- **Fault injection:** from the dashboard, freeze/offset/add noise to the speed sensor,
+  drop sensor packets, cut the command link, or sag the supply, live. Runs log true and
+  measured speed and which faults were active.
+- **Scroll back through the run:** the dashboard keeps the whole current run; pause
+  "follow live" to scrub back, change the window width, and read stats for exactly
+  the stretch on screen.
 
 ## Setup (Windows Command Prompt; not WSL)
 

@@ -50,6 +50,11 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
   for it: telemetry is fire-and-forget UDP. A UI must never be able to stall the
   real-time loop. Live parameters go the other way as complete desired state,
   resent at 10 Hz, and the real-time side only ever polls for them (never blocks).
+- The dashboard keeps the whole run in `history.py` (preallocated numpy arrays) and
+  draws a min/max-thinned copy (~1,500 points per series); stats use full-rate data.
+- Faults are injected in the plant process (`io/faults.py`), in the signal path
+  between motor and controller. The plant model stays honest physics; the
+  controller never knows a fault is active. Log both true and measured speed.
 - Ports: plant 5005, controller 5006, dashboard telemetry 5007, controller params
   5008, plant params 5009.
 - Scripts in `scripts/` wire things together; library code never imports from scripts.
@@ -83,6 +88,6 @@ below, `README.md` if what the project can do changed, and `docs/learning-notes.
 ## Current status
 
 Milestones 1 (MIL) and 2 (SIL) done. Milestone 3 (operator interface): step 1
-(live dashboard) and step 2 (live setpoint/gain/load controls) done. Open: bumpless
-Ki changes in `PIController` (Ben's exercise), then step 3, fault-injection controls.
-See `docs/roadmap.md`.
+(live dashboard) and step 2 (live setpoint/gain/load controls) and step 3 (fault injection) done. Next:
+step 4, scripted pass/fail scenarios. Open controller exercises for Ben (bumpless Ki,
+supply-aware anti-windup, sensor plausibility checks) are listed in `docs/roadmap.md`.

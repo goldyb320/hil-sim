@@ -19,10 +19,17 @@
 ## Milestone 3: Operator interface (current)
 - [x] Step 1: live read-only dashboard fed by per-tick telemetry (`scripts/dashboard.py`)
 - [x] Step 2: live controls (setpoint, gains, load) sent to the running rig
-- [ ] Step 3: fault-injection controls (frozen sensor, dropped packets, link loss)
+- [x] Step 3: fault-injection controls: sensor freeze/offset/noise/packet loss,
+      command link cut, supply sag (`io/faults.py`, dashboard fault panel)
+- [x] Dashboard keeps the whole run: scroll back in time, adjustable window, stats for
+      the visible stretch (`history.py`)
 - [ ] Step 4: scripted scenarios with pass/fail (pytest-based)
 - [x] Controller's setpoint and gains logged with every run (echoed in each COMMAND)
-- [ ] Bumpless gain changes: changing Ki live shouldn't kick the output (Ben, in `control/`)
+
+### Controller exercises (Ben, in `control/`), found by the rig
+- [ ] Bumpless gain changes: changing Ki live shouldn't kick the output
+- [ ] Anti-windup that knows the real voltage limit (supply sag winds up the integral)
+- [ ] Sensor plausibility checks: detect a frozen/stuck speed reading and go safe
 
 ## Milestone 4: PIL
 - [ ] Controller on a real MCU, talking to the sim over serial or CAN

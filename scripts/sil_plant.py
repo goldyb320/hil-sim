@@ -1,4 +1,4 @@
-"""Milestone 2, step 3 (plant side): the motor as its own real-time process.
+"""SIL plant side: the motor as its own real-time process (the simulator).
 
 Runs the DC motor on the FixedStepExecutive at --ctrl-hz. Every tick:
     1. pick up the newest COMMAND from the controller (never waits for it)
@@ -24,6 +24,13 @@ sets by hand. Checked once per tick without waiting. The setpoint and gains the
 controller reports in each COMMAND are logged too, so every run records the
 tuning that produced it.
 
+Fault injection (Milestone 3, step 3): the same PLANT_PARAMS message carries
+fault settings (see hil_sim.io.faults). The plant owns every signal between the
+motor and the controller, so it is where faults are injected: a frozen, offset,
+noisy or lossy speed sensor, a cut command link, or a sagging supply. The motor
+physics stay honest; only the signals are corrupted. Both the true speed and the
+speed the controller was told are logged, along with which faults were active.
+
 Every run is saved to logs/<timestamp>_sil_plant[_<tag>]/ (meta.json + data.csv)
 once it finishes. Replot or compare runs with scripts/plot_run.py.
 
@@ -42,11 +49,13 @@ import argparse
 import matplotlib.pyplot as plt
 import numpy as np
 
+from hil_sim.io.faults import FaultInjector, FaultSettings
 from hil_sim.io.udp import (
     COMMAND,
     PLANT_PARAMS,
     SENSOR,
     TELEMETRY,
+    Fault,
     UdpEndpoint,
     UdpReceiver,
     UdpSender,
@@ -96,7 +105,10 @@ def main() -> None:
     nan = float("nan")
     ctrl_cfg = (nan, nan, nan)  # setpoint, kp, ki the controller reports using
     load_override: float | None = None  # set from the dashboard; None = scripted load
+    faults = FaultInjector()
     speed = np.zeros(n)
+    speed_meas = np.full(n, np.nan)  # what the controller was told (NaN = packet dropped)
+    fault_log = np.zeros(n)
     current = np.zeros(n)
     v_cmd_log = np.zeros(n)
     v_log = np.zeros(n)
@@ -109,15 +121,16 @@ def main() -> None:
 
     def step(k: int) -> None:
         nonlocal x, v, v_cmd, last_cmd_seq, ctrl_cfg, load_override
-        data = link.recv_latest()
-        if data is not None:
+        data = link.recv_latest()  # always drain the socket, even if the link is "cut"
+        if data is not None and faults.command_passes():
             last_cmd_seq, v_cmd, *cfg = COMMAND.unpack(data)
             ctrl_cfg = tuple(cfg)
 
         live = params.poll_latest()
         if live is not None:
-            override_on, live_load = PLANT_PARAMS.unpack(live)
+            override_on, live_load, flags, offset, noise, loss, supply = PLANT_PARAMS.unpack(live)
             load_override = live_load if override_on else None
+            faults.update(FaultSettings(Fault(flags), offset, noise, loss, supply))
         if last_cmd_seq >= 0:
             age[k] = k - last_cmd_seq
 
@@ -126,10 +139,12 @@ def main() -> None:
             tripped[k] = False
         else:
             tripped[k] = last_cmd_seq < 0 or (k - last_cmd_seq) > wd_ticks
-        v = 0.0 if tripped[k] else v_cmd
+        v = faults.limit_voltage(0.0 if tripped[k] else v_cmd)
 
         t = k * tick_dt
-        link.send(SENSOR.pack(k, t, x[1]))
+        measured = faults.sensor(x[1])
+        if measured is not None:
+            link.send(SENSOR.pack(k, t, measured))
 
         if load_override is not None:
             t_load = load_override
@@ -142,6 +157,8 @@ def main() -> None:
         for _ in range(substeps):
             x = rk4_step(f, x, plant_dt)
         speed[k] = x[1]
+        speed_meas[k] = nan if measured is None else measured
+        fault_log[k] = int(faults.flags)
         current[k] = x[0]
         v_cmd_log[k] = v_cmd
         v_log[k] = v
@@ -150,7 +167,20 @@ def main() -> None:
 
         cmd_age = k - last_cmd_seq if last_cmd_seq >= 0 else -1
         ui.send(
-            TELEMETRY.pack(k, t, x[1], x[0], v_cmd, v, t_load, *ctrl_cfg, cmd_age, int(tripped[k]))
+            TELEMETRY.pack(
+                k,
+                t,
+                x[1],
+                speed_meas[k],
+                x[0],
+                v_cmd,
+                v,
+                t_load,
+                *ctrl_cfg,
+                cmd_age,
+                int(tripped[k]),
+                int(faults.flags),
+            )
         )
 
     print(
@@ -186,6 +216,7 @@ def main() -> None:
         channels={
             "t_s": t,
             "omega_rad_s": speed,
+            "omega_meas_rad_s": speed_meas,
             "i_a": current,
             "v_cmd": v_cmd_log,
             "v_applied": v_log,
@@ -195,6 +226,7 @@ def main() -> None:
             "ki": ki_log,
             "cmd_age_ticks": age,
             "watchdog_tripped": tripped,
+            "fault_flags": fault_log,
             "lateness_us": log.lateness_us,
             "compute_us": log.compute_us,
         },
@@ -205,6 +237,7 @@ def main() -> None:
             "lateness_max_us": float(log.lateness_us.max()),
             "commands_received": int(len(got)),
             "watchdog_ticks": int(tripped.sum()),
+            "fault_ticks": int(np.count_nonzero(fault_log)),
             "final_speed_rad_s": float(speed[-1]),
         },
     )
@@ -226,6 +259,9 @@ def main() -> None:
         )
     axs[0].plot(t, speed, label="speed")
     axs[0].plot(t, setpoint_log, "k--", linewidth=0.8, label="setpoint")
+    if fault_log.any():
+        axs[0].plot(t, speed_meas, ":", linewidth=0.8, label="measured (controller sees)")
+        axs[0].legend(loc="lower right")
     axs[0].set_ylabel("speed [rad/s]")
     if tripped.any():
         axs[0].legend(loc="lower right")

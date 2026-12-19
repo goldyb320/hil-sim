@@ -17,6 +17,7 @@ forgotten, and for interview prep. Newest milestone at the bottom.
    - [8c. Run logging, and comparing runs](#8c-run-logging-and-comparing-runs)
    - [8d. Operator interface: the live dashboard](#8d-operator-interface-the-live-dashboard)
    - [8e. Live controls, and bumpless gain changes](#8e-live-controls-and-bumpless-gain-changes)
+   - [8f. Fault injection from the dashboard](#8f-fault-injection-from-the-dashboard)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -668,6 +669,140 @@ Note at 800 rad/s with 0.03 N·m the controller needs ~11.1 V of the 12 V
 available: little headroom left. A slightly bigger load or setpoint and it would
 saturate and stop tracking.
 
+### What the knobs change (steady state vs journey)
+
+**Setpoint and load decide where the system ends up; Kp and Ki decide how it
+gets there.** From the motor equations with derivatives = 0:
+- voltage needed ≈ speed / 99 + 100 × load
+- current needed ≈ 100 × load (+ a little for friction)
+Gains don't appear. Checked against runs: 500 rad/s → 5.05 V; + 0.02 N·m →
+7.05 V and 2.05 A; 800 rad/s → 8.08 V; 800 + 0.03 → 11.1 V, 3.1 A.
+- Biggest holdable load at a speed: (12 − speed/99) / 100 → ~0.069 N·m at
+  500 rad/s, ~0.039 at 800. Beyond that, voltage pins at 12 V and no gain helps.
+- Load: speed returns to setpoint (PI), but voltage and current stay higher;
+  the I term alone holds the extra voltage.
+- Kp: faster rise, smaller load dip; too high → chatter (and noise, see 8f).
+- Ki: closes remaining error faster, more overshoot; Ki = 0 → steady error.
+
+---
+
+## 8f. Fault injection from the dashboard
+
+Step 3 adds a fault panel. Faults live in `src/hil_sim/io/faults.py` and run
+inside the plant process, **in the signal path** between motor and controller.
+That's where a real HIL simulator injects them: it owns every wire between the
+device under test and the (simulated) world. The motor physics stay honest, the
+controller never knows, and only the signals are corrupted.
+
+| Fault | Where it acts | Real-world cause |
+|---|---|---|
+| Freeze speed sensor | sensor path | hung encoder, stuck CAN message |
+| Sensor offset | sensor path | miscalibration, wrong encoder resolution |
+| Sensor noise | sensor path | EMI, quantization |
+| Drop sensor packets (%) | sensor path | lossy bus, overloaded network |
+| Cut command link | command path | broken cable, dead bus |
+| Supply sag (V limit) | power stage | weak battery, brownout, current limit |
+
+The plant logs **both** the true speed and the speed the controller was told
+(`omega_rad_s` vs `omega_meas_rad_s`), plus `fault_flags` per tick. The
+dashboard plots both: the gap between them is invisible to the controller and
+visible only because the simulator knows the truth. That gap is the whole
+point of HIL fault testing. Faults are part of the plant's desired-state message
+(resent 10×/s), and `tests/test_faults.py` checks each one.
+
+All numbers below are from a test run in the cloud with your controller code
+(Kp 0.05, Ki 0.5).
+
+### Sensor offset (+50 rad/s at 500 rad/s)
+
+![Sensor offset](images/fault-sensor-offset.png)
+
+*The controller regulated the **measured** speed to 500, so the **true** speed
+settled at **450 rad/s**, 10% slow, while everything the controller can see
+says "perfect". Voltage dropped to ~4.5 V to match.*
+A closed loop is only as good as its sensor: it rejects disturbances, but it
+faithfully follows sensor errors. No gain fixes this; you need a second,
+independent measurement or a calibration check.
+
+### Sensor noise (std 10 rad/s)
+
+![Sensor noise](images/fault-sensor-noise.png)
+
+*Measured speed std 10.2 rad/s, but the **true** speed only wobbled ~2 rad/s
+(rotor inertia filters it). The voltage command, though, jittered with std
+**0.52 V ≈ Kp × noise = 0.05 × 10**.*
+P passes sensor noise straight to the actuator, scaled by Kp. Raise Kp for a
+stiffer loop and the actuator gets noisier: the core Kp trade-off, and why D
+(which differentiates noise) is avoided for speed loops. Fixes: filter the
+measurement (which adds lag), lower Kp, or a better sensor.
+
+### Supply sag to 6 V (at 800 rad/s, for ~2 s)
+
+![Supply sag](images/fault-supply-sag.png)
+
+*Applied voltage capped at 6 V, so speed fell to **594 rad/s** (≈ 6 × 99). The
+controller kept **commanding 12 V**: it doesn't know the supply sagged. On
+release: back to 800 with a small overshoot to **813 rad/s (1.6%)**.*
+The controller's anti-windup only knows its **own** ±12 V limit. During the sag
+the integral kept filling until P + I reached 12 V, past what the motor
+actually got. Offline checks with the same controller:
+
+| Setpoint, sag | Speed during sag | I term at release (needed) | Overshoot after |
+|---|---|---|---|
+| 800, 6 V | 594 | 8.71 V (8.08) | 1.6% |
+| 800, 7 V | 693 | 9.20 V (8.08) | 2.3% |
+| 500, 3 V | 297 | 6.92 V (5.05) | 6.2% |
+| 500, 4 V | 396 | 8.13 V (5.05) | **9.0%** |
+
+Anti-windup is only as good as the controller's knowledge of the real limit.
+Real drives measure the bus voltage and use it as the limit, or feed the
+actually-applied voltage back into the integrator (back-calculation).
+Open exercise in `control/`.
+
+### Cut command link (at 800 rad/s)
+
+![Command link cut](images/fault-link-cut.png)
+
+*Watchdog tripped **20 ms** after the cut (exactly the timeout). Applied voltage
+→ 0 V while the last commanded value (8.08 V) stays frozen; current swung to
+about −8 A (dynamic braking) and the motor stopped in ~0.5 s. Command age
+climbed one per tick.* The watchdog from 8b, now testable with one click.
+
+### Scrolling back through the run
+
+The dashboard now keeps **the whole current run** (`src/hil_sim/history.py`),
+not just the last 5 s. Untick **follow live** (or drag the time slider, or
+use **< back** / **fwd >**) to look at earlier moments while the rig keeps
+running; **window** sets how many seconds are on screen; **Live** jumps back.
+A stats line summarizes exactly the stretch in view: speed min/mean/max,
+measured mean, voltage and current, % of time the watchdog was tripped, and
+which faults were active.
+
+How it's built, and why:
+- **Preallocated numpy arrays** (default 15 min at 1 kHz, `--history`), one per
+  signal, filled by the receiver thread. Same rule as the plant: no growing
+  lists. A full buffer drops its oldest half and keeps going.
+- **Thin for drawing, compute stats on everything.** A plot ~1,000 px wide can't
+  show 60,000 points, and drawing them all every frame costs CPU (a real factor
+  on the laptop). The view is cut into buckets and each keeps its **min and
+  max**: ~1,500 points per series, but spikes and noise bands still look right.
+  Keeping every Nth sample instead would make a single spike disappear or flicker
+  (aliasing). `tests/test_history.py` checks that a lone spike survives.
+- The stats line uses the full-rate samples, so numbers are exact even when the
+  plot is thinned.
+
+![Scrolled back to an earlier stretch](images/dashboard-scrolled-back.png)
+
+*Paused view of 1–7 s while the run was at 10.9 s: the +50 offset (true speed
+450) and the noise burst, with the stats line for exactly that stretch.*
+
+### Not yet tried (predictions to check)
+- **Freeze at steady state:** slow silent drift upward, like 7 run A.
+- **Packet loss 20%:** the controller skips ~20% of updates; command age is
+  sometimes 2; barely visible. Watchdog trips only after 20+ drops in a row
+  (0.2²¹: essentially never). **At 90% loss** that's likely every second or two,
+  so expect intermittent watchdog trips and a stuttering motor.
+
 ---
 
 ## 9. Debugging lessons
@@ -801,6 +936,32 @@ As the complete desired state, resent periodically, applied by the real-time sid
 only when it polls (never blocking). That's idempotent and self-healing over a
 lossy link. Then confirm by reading back what the system reports it is actually
 using, not by assuming the send worked.
+
+**Where should fault injection live in a HIL rig, and why?**
+In the signal path between the device under test and the simulated plant (the
+simulator's I/O layer), not inside the plant model or the controller. The plant
+stays honest physics, the DUT can't tell, and you can log the true value next to
+what the DUT was told, which is exactly what reveals faults it can't see.
+
+**Your speed sensor reads 10% high. What does a PI loop do?**
+It regulates the wrong number perfectly: true speed settles 10% low while the
+controller sees zero error. Feedback rejects disturbances but follows sensor
+errors. Detecting it needs an independent measurement or a plausibility check.
+
+**Why can raising Kp make an actuator noisier?**
+The P term passes measurement noise straight to the output, scaled by Kp
+(I measured 0.52 V of voltage jitter from 10 rad/s of sensor noise at Kp 0.05).
+Stiffer loop vs quieter actuator is a core tuning trade-off.
+
+**Your anti-windup works in testing, but the motor overshoots after a brownout. Why?**
+The controller clamps against its own nominal limit (12 V) while the supply
+sagged lower, so it never saw saturation and the integral wound up. Use the
+measured supply as the limit or back-calculate from the applied voltage.
+
+**How do you plot a long, high-rate signal without hiding spikes or burning CPU?**
+Decimate for display with a min/max envelope: split the visible range into about
+as many buckets as there are pixels and keep each bucket's min and max. Every-Nth
+sampling aliases (a spike can vanish). Compute statistics from the full-rate data.
 
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.
