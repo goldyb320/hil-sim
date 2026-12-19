@@ -11,6 +11,7 @@ dependencies = ["numpy>=1.26", "matplotlib>=3.8"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.5"]
+ui = ["dearpygui>=2.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

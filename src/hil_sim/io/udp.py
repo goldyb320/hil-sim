@@ -8,6 +8,10 @@ of messages travel over serial or CAN instead of UDP.
 Message formats (little-endian, fixed size):
     SENSOR   plant -> controller   seq (uint32), t_s (float64), omega_rad_s (float64)
     COMMAND  controller -> plant   seq it answers (uint32), v_cmd (float64)
+    TELEMETRY plant -> dashboard   seq (uint32), t_s, omega_rad_s, i_a, v_cmd,
+                                   v_applied, t_load_nm (float64 each),
+                                   cmd_age_ticks (int32, -1 = none yet),
+                                   watchdog_tripped (uint8)
 
 UDP is fire-and-forget: packets can be late, dropped, or (rarely) reordered,
 and nothing tells you. Each message carries a sequence number so the receiver
@@ -19,6 +23,7 @@ import struct
 
 SENSOR = struct.Struct("<Idd")
 COMMAND = struct.Struct("<Id")
+TELEMETRY = struct.Struct("<IddddddiB")
 
 
 class UdpEndpoint:
@@ -56,6 +61,29 @@ class UdpEndpoint:
                 latest, _ = self.sock.recvfrom(64)
             except (BlockingIOError, ConnectionResetError):
                 return latest
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+class UdpSender:
+    """Send-only endpoint, for one-way streams such as telemetry.
+
+    Nothing listening is fine: the packets are simply dropped, and the sender
+    never waits. That is what lets the plant stream telemetry every tick
+    without caring whether a dashboard is open.
+    """
+
+    def __init__(self, remote_port: int, host: str = "127.0.0.1") -> None:
+        self.remote = (host, remote_port)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setblocking(False)
+
+    def send(self, data: bytes) -> None:
+        try:
+            self.sock.sendto(data, self.remote)
+        except (BlockingIOError, ConnectionResetError, OSError):
+            pass  # a dropped telemetry packet must never stall the real-time loop
 
     def close(self) -> None:
         self.sock.close()

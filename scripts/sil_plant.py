@@ -14,6 +14,10 @@ power stage drops to its safe state (0 V) until commands resume. Without it,
 a dead controller leaves the last voltage applied forever. --watchdog-ms 0
 disables it, to reproduce that failure.
 
+Every tick it also streams a TELEMETRY packet to --ui-port for the live
+dashboard (scripts/dashboard.py). If no dashboard is running, the packets are
+simply dropped; the plant never waits for it.
+
 Every run is saved to logs/<timestamp>_sil_plant[_<tag>]/ (meta.json + data.csv)
 once it finishes. Replot or compare runs with scripts/plot_run.py.
 
@@ -24,6 +28,7 @@ Usage:
     python scripts/sil_plant.py --t-end 5 --load 0.02 --load-time 2
     python scripts/sil_plant.py --t-end 8 --load-time 5 --watchdog-ms 0
     python scripts/sil_plant.py --tag kp005 --no-plot
+    python scripts/sil_plant.py --t-end 60 --no-plot    # long run to watch on the dashboard
 """
 
 import argparse
@@ -31,7 +36,7 @@ import argparse
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hil_sim.io.udp import COMMAND, SENSOR, UdpEndpoint
+from hil_sim.io.udp import COMMAND, SENSOR, TELEMETRY, UdpEndpoint, UdpSender
 from hil_sim.plant.dc_motor import DCMotorParams, derivatives
 from hil_sim.runlog import save_run
 from hil_sim.sim.executive import FixedStepExecutive
@@ -54,6 +59,7 @@ def main() -> None:
     )
     ap.add_argument("--tag", default="", help="short label added to the log folder name")
     ap.add_argument("--no-plot", action="store_true", help="save the log but skip the plot")
+    ap.add_argument("--ui-port", type=int, default=5007, help="port the dashboard listens on")
     ap.add_argument("--port", type=int, default=5005, help="port this process listens on")
     ap.add_argument("--ctrl-port", type=int, default=5006, help="port the controller listens on")
     args = ap.parse_args()
@@ -66,6 +72,7 @@ def main() -> None:
 
     p = DCMotorParams()
     link = UdpEndpoint(local_port=args.port, remote_port=args.ctrl_port)
+    ui = UdpSender(remote_port=args.ui_port)
     x = np.zeros(2)
     v_cmd = 0.0  # last voltage commanded by the controller
     v = 0.0  # voltage actually applied by the power stage
@@ -107,12 +114,16 @@ def main() -> None:
         v_cmd_log[k] = v_cmd
         v_log[k] = v
 
+        cmd_age = k - last_cmd_seq if last_cmd_seq >= 0 else -1
+        ui.send(TELEMETRY.pack(k, t, x[1], x[0], v_cmd, v, t_load, cmd_age, int(tripped[k])))
+
     print(
         f"plant: running {args.t_end:g} s in real time at {args.ctrl_hz:g} Hz, "
         f"sending to controller on port {args.ctrl_port} ..."
     )
     log = FixedStepExecutive(tick_dt, spin_s=args.spin_us * 1e-6).run(step, n)
     link.close()
+    ui.close()
 
     print(log.summary())
     got = age[~np.isnan(age)]
