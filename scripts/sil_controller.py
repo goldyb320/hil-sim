@@ -5,6 +5,9 @@ sends a COMMAND back carrying the sequence number it is answering. It has no
 clock of its own: it reacts to measurements, like an interrupt-driven
 controller on an MCU.
 
+Each SENSOR packet carries three measurements: speed (omega), motor current
+(i_a) and the bus voltage the power stage can actually deliver (v_bus).
+
 Live parameters (Milestone 3, step 2): the dashboard can send CTRL_PARAMS
 (setpoint, Kp, Ki) to --param-port at any time. After each control update the
 controller checks for one without waiting, and applies the newest. Every
@@ -50,7 +53,7 @@ def main() -> None:
         data = link.recv(timeout_s=1.0 if count else 60.0)
         if data is None:
             break  # plant stopped (or never started)
-        seq, _t_s, omega = SENSOR.unpack(data)
+        seq, _t_s, omega, i_a, v_bus = SENSOR.unpack(data)
         v = ctrl.update(setpoint, omega, dt)
         link.send(COMMAND.pack(seq, v, setpoint, ctrl.kp, ctrl.ki))
         count += 1

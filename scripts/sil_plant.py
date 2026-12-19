@@ -31,6 +31,11 @@ noisy or lossy speed sensor, a cut command link, or a sagging supply. The motor
 physics stay honest; only the signals are corrupted. Both the true speed and the
 speed the controller was told are logged, along with which faults were active.
 
+Each SENSOR packet also carries the motor current and the bus (supply) voltage,
+the two other measurements every real motor drive has. A controller can use the
+bus voltage as its true output limit (so anti-windup works during a supply sag)
+and the current to cross-check the speed reading (to catch a frozen sensor).
+
 Every run is saved to logs/<timestamp>_sil_plant[_<tag>]/ (meta.json + data.csv)
 once it finishes. Replot or compare runs with scripts/plot_run.py.
 
@@ -74,6 +79,7 @@ def main() -> None:
     ap.add_argument("--load", type=float, default=0.02, help="load torque step [N*m]")
     ap.add_argument("--load-time", type=float, default=1.5, help="when the load hits [s]")
     ap.add_argument("--spin-us", type=float, default=800.0, help="hybrid spin window [us]")
+    ap.add_argument("--v-bus", type=float, default=12.0, help="nominal supply voltage [V]")
     ap.add_argument(
         "--watchdog-ms",
         type=float,
@@ -144,7 +150,7 @@ def main() -> None:
         t = k * tick_dt
         measured = faults.sensor(x[1])
         if measured is not None:
-            link.send(SENSOR.pack(k, t, measured))
+            link.send(SENSOR.pack(k, t, measured, x[0], faults.bus_voltage(args.v_bus)))
 
         if load_override is not None:
             t_load = load_override

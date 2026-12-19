@@ -63,3 +63,10 @@ def test_supply_sag_clamps_both_directions():
     assert f.limit_voltage(11.0) == 6.0
     assert f.limit_voltage(-11.0) == -6.0
     assert f.limit_voltage(4.0) == 4.0
+
+
+def test_bus_voltage_reads_the_sagged_supply():
+    f = FaultInjector()
+    assert f.bus_voltage(12.0) == 12.0
+    f.update(FaultSettings(flags=Fault.SUPPLY_SAG, supply_v=4.0))
+    assert f.bus_voltage(12.0) == 4.0

@@ -73,6 +73,12 @@ class FaultInjector:
         """False while the command link is cut: commands are lost on the way."""
         return not (self.settings.flags & Fault.CMD_LINK_CUT)
 
+    def bus_voltage(self, nominal_v: float) -> float:
+        """What a bus-voltage sensor reads: the sagged supply during SUPPLY_SAG."""
+        if self.settings.flags & Fault.SUPPLY_SAG:
+            return min(nominal_v, max(0.0, self.settings.supply_v))
+        return nominal_v
+
     def limit_voltage(self, v: float) -> float:
         """What the power stage can actually deliver from the command it was given."""
         if self.settings.flags & Fault.SUPPLY_SAG:

@@ -6,7 +6,9 @@ state. Later, a real board replaces the controller process and the same kind
 of messages travel over serial or CAN instead of UDP.
 
 Message formats (little-endian, fixed size):
-    SENSOR   plant -> controller   seq (uint32), t_s (float64), omega_rad_s (float64)
+    SENSOR   plant -> controller   seq (uint32), t_s, omega_rad_s (speed reading),
+                                   i_a (motor current reading), v_bus (supply
+                                   voltage the power stage can deliver) (float64 each)
     COMMAND  controller -> plant   seq it answers (uint32), v_cmd, and the
                                    controller's active setpoint_rad_s, kp, ki
                                    (float64 each), echoed so the plant can log
@@ -37,7 +39,7 @@ import socket
 import struct
 from enum import IntFlag
 
-SENSOR = struct.Struct("<Idd")
+SENSOR = struct.Struct("<Idddd")
 COMMAND = struct.Struct("<Idddd")
 TELEMETRY = struct.Struct("<IddddddddddiBB")
 CTRL_PARAMS = struct.Struct("<ddd")
