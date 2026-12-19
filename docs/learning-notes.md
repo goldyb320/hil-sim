@@ -797,6 +797,21 @@ How it's built, and why:
 *Paused view of 1–7 s while the run was at 10.9 s: the +50 offset (true speed
 450) and the noise burst, with the stats line for exactly that stretch.*
 
+### Y axes that don't zoom into nothing
+
+Plain auto-fit failed on a controller that works: once speed sat on the
+setpoint for a while, the visible range shrank to a fraction of a rad/s, the
+axis zoomed in to match, and the line vanished into the plot edges. Fix
+(`src/hil_sim/axes.py`, `AutoRange`):
+- **Minimum span** per plot: speed 50 rad/s, voltage 2 V, current 1 A, load
+  0.01 N·m. A flat signal sits mid-plot on a sensible scale.
+- **Fast out, slow in:** the range widens immediately when data needs room
+  (a load dip, a fault), and narrows gradually afterwards, so it doesn't jump.
+- Reset when a new plant run starts.
+
+General lesson: an auto-scale that follows the data blindly magnifies noise
+exactly when the system is behaving best. Displays need a floor on their zoom.
+
 ### Not yet tried (predictions to check)
 - **Freeze at steady state:** slow silent drift upward, like 7 run A.
 - **Packet loss 20%:** the controller skips ~20% of updates; command age is

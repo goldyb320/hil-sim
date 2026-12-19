@@ -10,6 +10,10 @@ Faults (step 3): inject sensor, link and supply faults into the running rig.
 The speed plot shows the true speed and what the controller is being told, so
 you can see the gap a fault opens up, which the controller itself cannot see.
 
+Y axes: each plot auto-ranges to its data but never shows less than a minimum
+span (Y_RANGES below), and widens at once but narrows gradually, so a signal
+sitting flat on its setpoint stays visible instead of the axis zooming into noise.
+
 History: the whole current run is kept, not just the last few seconds. Untick
 "follow live" (or drag the time slider, or use the step buttons) to scroll back;
 "window" sets how many seconds are on screen. The stats line summarizes exactly
@@ -42,6 +46,7 @@ import time
 import dearpygui.dearpygui as dpg
 import numpy as np
 
+from hil_sim.axes import AutoRange
 from hil_sim.history import RunHistory
 from hil_sim.io.udp import CTRL_PARAMS, PLANT_PARAMS, TELEMETRY, Fault, UdpSender
 
@@ -71,6 +76,16 @@ FAULT_NAMES = {
     Fault.SUPPLY_SAG: "supply sag",
 }
 PARAM_RESEND_S = 0.1  # resend the desired parameters 10 times a second
+
+# Y axes never zoom in past these spans, so a flat, well-regulated signal stays
+# visible mid-plot instead of the axis zooming into rounding noise.
+Y_RANGES = {
+    "Speed": AutoRange(min_span=50.0),  # rad/s
+    "Voltage": AutoRange(min_span=2.0),  # V
+    "Current": AutoRange(min_span=1.0),  # A
+    "Load": AutoRange(min_span=0.01),  # N*m
+}
+_runs_seen_for_axes = -1
 
 
 class TelemetryBuffer:
@@ -527,6 +542,12 @@ def update_ui(buf: TelemetryBuffer, controls: Controls) -> None:
     dpg.set_value("s_ia", [t.tolist(), shown["i_a"].tolist()])
     dpg.set_value("s_load", [t.tolist(), shown["t_load_nm"].tolist()])
 
+    global _runs_seen_for_axes
+    if st["runs_seen"] != _runs_seen_for_axes:  # new plant run: forget the old ranges
+        for ax in Y_RANGES.values():
+            ax.reset()
+        _runs_seen_for_axes = st["runs_seen"]
+
     x_lo, x_hi = (view_start, view_end) if view_start > 0 else (0.0, window)
     y_data = {
         "Speed": (shown["omega_rad_s"], shown["setpoint_rad_s"], shown["omega_meas_rad_s"]),
@@ -539,9 +560,8 @@ def update_ui(buf: TelemetryBuffer, controls: Controls) -> None:
         limits = nan_limits(*arrays)
         if limits is None:
             continue
-        lo, hi = limits
-        pad = 0.1 * (hi - lo) if hi > lo else max(1e-3, 0.1 * abs(hi))
-        dpg.set_axis_limits(f"y_{title}", lo - pad, hi + pad)
+        lo, hi = Y_RANGES[title].update(*limits)
+        dpg.set_axis_limits(f"y_{title}", lo, hi)
 
 
 def main() -> None:

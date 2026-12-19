@@ -52,6 +52,7 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
   resent at 10 Hz, and the real-time side only ever polls for them (never blocks).
 - The dashboard keeps the whole run in `history.py` (preallocated numpy arrays) and
   draws a min/max-thinned copy (~1,500 points per series); stats use full-rate data.
+  Y axes use `axes.AutoRange`: a minimum span per plot, widen at once, narrow slowly.
 - Scenarios (`scenarios/`) drive the rig through its normal control channels and
   judge the plant's full-rate run log with `hil_sim/checks.py`. Anchor checks on when
   things actually changed in the log (`changed_at`), not on the scheduled time.
