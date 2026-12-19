@@ -18,6 +18,12 @@ Every tick it also streams a TELEMETRY packet to --ui-port for the live
 dashboard (scripts/dashboard.py). If no dashboard is running, the packets are
 simply dropped; the plant never waits for it.
 
+Live load (Milestone 3, step 2): the dashboard can send PLANT_PARAMS to
+--param-port to override the scripted --load/--load-time step with a load it
+sets by hand. Checked once per tick without waiting. The setpoint and gains the
+controller reports in each COMMAND are logged too, so every run records the
+tuning that produced it.
+
 Every run is saved to logs/<timestamp>_sil_plant[_<tag>]/ (meta.json + data.csv)
 once it finishes. Replot or compare runs with scripts/plot_run.py.
 
@@ -36,7 +42,15 @@ import argparse
 import matplotlib.pyplot as plt
 import numpy as np
 
-from hil_sim.io.udp import COMMAND, SENSOR, TELEMETRY, UdpEndpoint, UdpSender
+from hil_sim.io.udp import (
+    COMMAND,
+    PLANT_PARAMS,
+    SENSOR,
+    TELEMETRY,
+    UdpEndpoint,
+    UdpReceiver,
+    UdpSender,
+)
 from hil_sim.plant.dc_motor import DCMotorParams, derivatives
 from hil_sim.runlog import save_run
 from hil_sim.sim.executive import FixedStepExecutive
@@ -60,6 +74,7 @@ def main() -> None:
     ap.add_argument("--tag", default="", help="short label added to the log folder name")
     ap.add_argument("--no-plot", action="store_true", help="save the log but skip the plot")
     ap.add_argument("--ui-port", type=int, default=5007, help="port the dashboard listens on")
+    ap.add_argument("--param-port", type=int, default=5009, help="port for live load control")
     ap.add_argument("--port", type=int, default=5005, help="port this process listens on")
     ap.add_argument("--ctrl-port", type=int, default=5006, help="port the controller listens on")
     args = ap.parse_args()
@@ -73,22 +88,36 @@ def main() -> None:
     p = DCMotorParams()
     link = UdpEndpoint(local_port=args.port, remote_port=args.ctrl_port)
     ui = UdpSender(remote_port=args.ui_port)
+    params = UdpReceiver(local_port=args.param_port, size=PLANT_PARAMS.size)
     x = np.zeros(2)
     v_cmd = 0.0  # last voltage commanded by the controller
     v = 0.0  # voltage actually applied by the power stage
     last_cmd_seq = -1
+    nan = float("nan")
+    ctrl_cfg = (nan, nan, nan)  # setpoint, kp, ki the controller reports using
+    load_override: float | None = None  # set from the dashboard; None = scripted load
     speed = np.zeros(n)
     current = np.zeros(n)
     v_cmd_log = np.zeros(n)
     v_log = np.zeros(n)
     age = np.full(n, np.nan)  # how many ticks old the applied command is
     tripped = np.zeros(n, dtype=bool)  # watchdog holding the output at 0 V
+    load_log = np.zeros(n)
+    setpoint_log = np.full(n, np.nan)
+    kp_log = np.full(n, np.nan)
+    ki_log = np.full(n, np.nan)
 
     def step(k: int) -> None:
-        nonlocal x, v, v_cmd, last_cmd_seq
+        nonlocal x, v, v_cmd, last_cmd_seq, ctrl_cfg, load_override
         data = link.recv_latest()
         if data is not None:
-            last_cmd_seq, v_cmd = COMMAND.unpack(data)
+            last_cmd_seq, v_cmd, *cfg = COMMAND.unpack(data)
+            ctrl_cfg = tuple(cfg)
+
+        live = params.poll_latest()
+        if live is not None:
+            override_on, live_load = PLANT_PARAMS.unpack(live)
+            load_override = live_load if override_on else None
         if last_cmd_seq >= 0:
             age[k] = k - last_cmd_seq
 
@@ -102,7 +131,10 @@ def main() -> None:
         t = k * tick_dt
         link.send(SENSOR.pack(k, t, x[1]))
 
-        t_load = args.load if t >= args.load_time else 0.0
+        if load_override is not None:
+            t_load = load_override
+        else:
+            t_load = args.load if t >= args.load_time else 0.0
 
         def f(s: np.ndarray) -> np.ndarray:
             return derivatives(s, v, t_load, p)
@@ -113,9 +145,13 @@ def main() -> None:
         current[k] = x[0]
         v_cmd_log[k] = v_cmd
         v_log[k] = v
+        load_log[k] = t_load
+        setpoint_log[k], kp_log[k], ki_log[k] = ctrl_cfg
 
         cmd_age = k - last_cmd_seq if last_cmd_seq >= 0 else -1
-        ui.send(TELEMETRY.pack(k, t, x[1], x[0], v_cmd, v, t_load, cmd_age, int(tripped[k])))
+        ui.send(
+            TELEMETRY.pack(k, t, x[1], x[0], v_cmd, v, t_load, *ctrl_cfg, cmd_age, int(tripped[k]))
+        )
 
     print(
         f"plant: running {args.t_end:g} s in real time at {args.ctrl_hz:g} Hz, "
@@ -124,6 +160,7 @@ def main() -> None:
     log = FixedStepExecutive(tick_dt, spin_s=args.spin_us * 1e-6).run(step, n)
     link.close()
     ui.close()
+    params.close()
 
     print(log.summary())
     got = age[~np.isnan(age)]
@@ -152,6 +189,10 @@ def main() -> None:
             "i_a": current,
             "v_cmd": v_cmd_log,
             "v_applied": v_log,
+            "t_load_nm": load_log,
+            "setpoint_rad_s": setpoint_log,
+            "kp": kp_log,
+            "ki": ki_log,
             "cmd_age_ticks": age,
             "watchdog_tripped": tripped,
             "lateness_us": log.lateness_us,
@@ -183,7 +224,8 @@ def main() -> None:
             transform=ax.get_xaxis_transform(),
             label="watchdog tripped",
         )
-    axs[0].plot(t, speed)
+    axs[0].plot(t, speed, label="speed")
+    axs[0].plot(t, setpoint_log, "k--", linewidth=0.8, label="setpoint")
     axs[0].set_ylabel("speed [rad/s]")
     if tripped.any():
         axs[0].legend(loc="lower right")

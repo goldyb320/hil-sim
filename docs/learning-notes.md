@@ -15,6 +15,8 @@ forgotten, and for interview prep. Newest milestone at the bottom.
 8. [Real-time execution: deadlines, jitter, and compute budget](#8-real-time-execution)
    - [8b. Two processes over UDP, and the comm-loss watchdog](#8b-two-processes-over-udp-sil)
    - [8c. Run logging, and comparing runs](#8c-run-logging-and-comparing-runs)
+   - [8d. Operator interface: the live dashboard](#8d-operator-interface-the-live-dashboard)
+   - [8e. Live controls, and bumpless gain changes](#8e-live-controls-and-bumpless-gain-changes)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -550,6 +552,124 @@ rise and load rejection without the tail, possibly with a small overshoot.
 
 ---
 
+## 8d. Operator interface: the live dashboard
+
+Milestone 3 turns the rig from "scripts and flags" into one window you watch
+and control. Step 1 is a **read-only live dashboard** (`scripts/dashboard.py`,
+built with Dear PyGui), a third process alongside the plant and controller.
+
+**Telemetry stream:** every tick the plant sends one `TELEMETRY` packet
+(seq, time, speed, current, commanded and applied voltage, load, command age,
+watchdog state) to the dashboard's port (5007). 1,000 packets/s, ~60 bytes each.
+
+**The rule: the UI must never be able to stall the real-time loop.**
+- The plant sends telemetry with a non-blocking, send-only socket (`UdpSender`).
+  Nobody listening? The packet is dropped. The plant never waits or retries.
+- Closing, freezing, or crashing the dashboard has zero effect on the loop.
+- This is why telemetry is a separate one-way stream, not something the plant
+  "asks" the UI about.
+
+**Inside the dashboard, two threads with separate jobs:**
+- A receiver thread drains the socket into ring buffers (`deque(maxlen=...)`
+  holding the last N seconds). It never touches the GUI.
+- The GUI loop redraws ~60 times a second from a **copy** of the buffers, taken
+  under a lock, so it never reads half-updated data.
+- Data arrives at 1 kHz but is drawn at ~60 Hz: the display doesn't need every
+  sample live, while the logs keep all of them.
+
+**Status panel:**
+- LINK: live, or silent for N s (no packet in 0.5 s).
+- WATCHDOG: ok, or TRIPPED (0 V).
+- Command age, packets received, **dropped** (sequence-number gaps: UDP losses),
+  and runs seen (a sequence number going backwards means a new plant run started,
+  so the plots reset).
+
+![Live dashboard during a load step](images/dashboard-load-step.png)
+
+*Live dashboard (test run, load 0.02 N·m at 3 s): LINK live, WATCHDOG ok,
+command age 1 tick, 5,338 packets received, 0 dropped. The 5 s window scrolls
+with sim time. The load step shows the familiar dip to ~473 rad/s and recovery,
+the voltage stepping 5 V → 7 V and the current 0.1 A → 2 A to carry the load.
+Commanded and applied voltage overlap exactly because the watchdog never tripped.*
+
+**Things to watch on it:**
+- Kill the controller: WATCHDOG turns red; applied voltage drops to 0 while the
+  commanded voltage stays frozen at its last value (the gap between the two lines
+  is the watchdog acting).
+- Close and reopen the dashboard mid-run: the plant doesn't notice.
+
+Decision record: `docs/decisions/0002-dashboard-separate-process.md`.
+
+---
+
+## 8e. Live controls, and bumpless gain changes
+
+Step 2 turns the dashboard into a control panel: sliders for the controller's
+**setpoint, Kp and Ki**, and a **manual load override** for the plant, all
+applied while the motor runs.
+
+**Two new one-way channels, same rule as telemetry:**
+- dashboard → controller (port 5008): `CTRL_PARAMS` = setpoint, Kp, Ki
+- dashboard → plant (port 5009): `PLANT_PARAMS` = override on/off, load torque
+- The real-time side **polls** for them (non-blocking, newest wins) and never
+  waits. The controller checks *after* replying, so it adds no delay to the command.
+
+**Send desired state, not events.** Messages say "Kp is 0.1", not "raise Kp".
+The dashboard resends the full state 10×/s once you touch a control. A lost
+packet is healed by the next one, a controller restarted mid-session is brought
+back to the panel's values within 0.1 s, and repeating a message changes nothing
+(it's *idempotent*). "Increase by 0.01" messages would drift if one were lost or
+duplicated.
+
+**Confirm what's actually applied.** The controller echoes the setpoint and gains
+it is really using in every `COMMAND`; the plant logs them per tick and forwards
+them in telemetry. The panel shows "Controller is using: ..." and **in sync** vs
+**waiting for controller...** If the controller isn't running, the sliders move
+but nothing happens, and the panel says so. In real systems, never trust that a
+setting was applied because you sent it; read it back.
+
+**Side benefit:** the run log now records the setpoint and gains every tick
+(the "gains missing from logs" problem from 8c is fixed at the source).
+
+### Experiment: change Ki live (test run, 500 rad/s steady, Ki 0.5 → 1.0 at 2.6 s)
+
+![Changing Ki live kicks the output](images/dashboard-ki-bump.png)
+
+*Nothing else changed, yet the voltage command jumped **5.05 V → 10.1 V in one
+tick**, current spiked to ~5 A and speed surged to **~563 rad/s (+13%)** before
+the loop pulled it back over ~0.3 s.*
+
+**Why:** the controller stores the raw integral ∫e·dt and computes
+`I = Ki × integral`. At steady state the integral is 5.05 V / 0.5 = 10.1 (so
+I = 5.05 V, exactly what holds 500 rad/s). Doubling Ki doubles I instantly to
+10.1 V, even though the error is zero. The stored "tank" didn't change; the
+multiplier on it did.
+
+This is the **bumpless transfer** problem. A gain change (or switching
+manual ↔ automatic, or between controllers) should not kick the output.
+Two standard fixes:
+1. **Store the integral term in volts:** accumulate `Ki·e·dt` instead of `e·dt`.
+   Changing Ki then only changes how fast it grows from now on.
+2. **Rescale on change:** when Ki changes, set `integral *= old_Ki / new_Ki`,
+   keeping `Ki × integral` (the I term) the same.
+Open exercise (in `control/pi_controller.py`, my code): implement one and add a
+test: settle at a steady state, change Ki, assert the output doesn't jump.
+
+### Experiment: setpoint and load from the panel
+
+![Live setpoint and load changes](images/dashboard-live-controls.png)
+
+*Setpoint 500 → 800 at ~5.8 s: saturates at 12 V briefly, settles at ~8.1 V
+(800 / 99). Load override 0.03 N·m at ~7.6 s: dip to ~760 rad/s, recovery,
+voltage ~11.1 V and current ~3.1 A to carry it. Ki is 1.0 here (ratio 20), and
+the 800 rad/s step settles quickly with little overshoot. 0 dropped packets.*
+
+Note at 800 rad/s with 0.03 N·m the controller needs ~11.1 V of the 12 V
+available: little headroom left. A slightly bigger load or setpoint and it would
+saturate and stop tracking.
+
+---
+
 ## 9. Debugging lessons
 
 - **Check the simulator before blaming the device.** Euler instability and the
@@ -564,6 +684,16 @@ rise and load rejection without the tail, possibly with a small overshoot.
   have looked like a runaway. Initialize "not captured yet" as `None`.
 - **Plot internal state, not just outputs.** Plotting the P and I terms
   separately makes windup and load recovery obvious.
+- **New machine, wrong terminal:** a prompt like `ben@BensASUS:/mnt/c/...$` is
+  WSL (Linux), even in a Windows folder. There `python` is `python3`, activation
+  is `source .venv/bin/activate`, and pip refuses to install outside a venv
+  ("externally-managed-environment"). This project uses the Windows Command
+  Prompt (`C:\...>`): in VS Code/Cursor, the ⌄ next to the terminal + → Command Prompt.
+- **`git push`: "Password authentication is not supported":** GitHub stopped
+  accepting account passwords for Git. Sign in once per machine with the GitHub
+  CLI (`gh auth login`, then `gh auth setup-git`) or the browser popup from Git
+  Credential Manager; clear a stale saved login with
+  `cmdkey /delete:git:https://github.com`.
 - **`OSError: [WinError 10048] Only one usage of each socket address`:** the
   port is already taken, usually by an old copy of the controller still
   waiting. Stop it with Ctrl+C, or find it with `netstat -ano | findstr :5006`
@@ -652,6 +782,25 @@ Every signal per tick, plus the context: all settings, the code version (git
 commit, dirty or not), and summary results, so any run can be reproduced and
 compared later. Logging happens in memory during the real-time loop; files
 are written after, since disk I/O can block.
+
+**How do you build a monitoring UI for a real-time system without disturbing it?**
+Run it as a separate process fed by a one-way, fire-and-forget telemetry stream
+(e.g. UDP), so the real-time side never blocks on it. Inside the UI, receive on
+a background thread into ring buffers and redraw at display rate from a locked
+snapshot. Decimate for display; keep full-rate data in the logs.
+
+**What is bumpless transfer?**
+Changing gains, or switching between manual and automatic control or between
+controllers, without a jump in the output. With `I = Ki × ∫e dt`, changing Ki
+rescales the stored integral and kicks the output (doubling Ki at steady state
+doubled my voltage command in one tick). Fix by integrating `Ki·e·dt` (storing
+the I term itself) or rescaling the integral by old/new Ki on a change.
+
+**How should a UI send parameter changes to a running system?**
+As the complete desired state, resent periodically, applied by the real-time side
+only when it polls (never blocking). That's idempotent and self-healing over a
+lossy link. Then confirm by reading back what the system reports it is actually
+using, not by assuming the send worked.
 
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.

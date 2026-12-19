@@ -6,20 +6,56 @@ The plan is software first (MIL -> SIL), then a real-time executive and operator
 interface, then real hardware (PIL -> HIL). The first plant is a brushed DC motor;
 the first device under test will be a simple motor controller.
 
-See `docs/roadmap.md` for milestones and `docs/glossary.md` for terminology.
+**Status:** Milestones 1 (MIL) and 2 (SIL) done; Milestone 3 (operator interface)
+in progress. See `docs/roadmap.md`.
 
-## Setup
+- `docs/learning-notes.md`: what each piece does, why, experiment results, interview prep
+- `docs/glossary.md`: terminology
+- `docs/decisions/`: design decision records
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
+## What it does today
+
+- **Plant model:** brushed DC motor (`src/hil_sim/plant/dc_motor.py`), integrated with RK4.
+- **Controller:** PI speed controller with anti-windup (`src/hil_sim/control/pi_controller.py`).
+- **Real-time executive:** fixed-step loop on absolute wall-clock deadlines that measures
+  jitter, compute time and overruns (`src/hil_sim/sim/executive.py`).
+- **SIL:** plant and controller as separate processes over UDP, with sequence numbers,
+  command-age tracking and a comm-loss watchdog (`scripts/sil_plant.py`, `scripts/sil_controller.py`).
+- **Logging:** every run saved to `logs/` (data + settings + git commit); `scripts/plot_run.py`
+  replots and overlays runs.
+- **Live dashboard and control panel:** `scripts/dashboard.py` shows streaming telemetry and
+  link/watchdog status, and changes the setpoint, Kp, Ki and load while the motor runs.
+  Every run logs the setpoint and gains the controller was actually using.
+
+## Setup (Windows Command Prompt; not WSL)
+
+```bat
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[dev,ui]"
+pytest
 ```
+
+Mac/Linux: `python3 -m venv .venv`, `source .venv/bin/activate`, then the same `pip`/`pytest`.
 
 ## Common commands
 
-```bash
-pytest                           # run tests
-ruff check .                     # lint
-python scripts/run_step_response.py   # milestone 1 open-loop step response
+| Command | What it does |
+|---|---|
+| `pytest` | Run the tests |
+| `ruff check .` | Lint |
+| `python scripts\run_step_response.py` | Open-loop step response (Euler vs RK4) |
+| `python scripts\run_closed_loop.py` | Offline closed loop, load step, frozen-sensor fault |
+| `python scripts\measure_timing.py` | Timing floor of this machine (sleep/spin/hybrid) |
+| `python scripts\run_realtime.py` | Motor + controller in real time, one process |
+| `python scripts\plot_run.py` | Replot or overlay saved runs |
+
+**Running the SIL rig with the dashboard** (three terminals, in this order; ports 5005–5009):
+
+```bat
+python scripts\dashboard.py
+python scripts\sil_controller.py
+python scripts\sil_plant.py --t-end 30 --load-time 10 --no-plot
 ```
+
+Then `python scripts\plot_run.py` replots the saved run.

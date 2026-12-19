@@ -7,11 +7,21 @@ of messages travel over serial or CAN instead of UDP.
 
 Message formats (little-endian, fixed size):
     SENSOR   plant -> controller   seq (uint32), t_s (float64), omega_rad_s (float64)
-    COMMAND  controller -> plant   seq it answers (uint32), v_cmd (float64)
+    COMMAND  controller -> plant   seq it answers (uint32), v_cmd, and the
+                                   controller's active setpoint_rad_s, kp, ki
+                                   (float64 each), echoed so the plant can log
+                                   and report what the controller is really using
     TELEMETRY plant -> dashboard   seq (uint32), t_s, omega_rad_s, i_a, v_cmd,
-                                   v_applied, t_load_nm (float64 each),
-                                   cmd_age_ticks (int32, -1 = none yet),
-                                   watchdog_tripped (uint8)
+                                   v_applied, t_load_nm, setpoint_rad_s, kp, ki
+                                   (float64 each), cmd_age_ticks (int32, -1 =
+                                   none yet), watchdog_tripped (uint8)
+    CTRL_PARAMS dashboard -> controller   setpoint_rad_s, kp, ki (float64 each)
+    PLANT_PARAMS dashboard -> plant       load_override (uint8, 0 = use the
+                                          scripted load), t_load_nm (float64)
+
+Parameter messages carry the complete desired state, not a change ("set Kp to
+0.1", not "raise Kp"). The dashboard resends them several times a second, so a
+lost packet is healed by the next one and a receiver that starts late catches up.
 
 UDP is fire-and-forget: packets can be late, dropped, or (rarely) reordered,
 and nothing tells you. Each message carries a sequence number so the receiver
@@ -22,8 +32,10 @@ import socket
 import struct
 
 SENSOR = struct.Struct("<Idd")
-COMMAND = struct.Struct("<Id")
-TELEMETRY = struct.Struct("<IddddddiB")
+COMMAND = struct.Struct("<Idddd")
+TELEMETRY = struct.Struct("<IdddddddddiB")
+CTRL_PARAMS = struct.Struct("<ddd")
+PLANT_PARAMS = struct.Struct("<Bd")
 
 
 class UdpEndpoint:
@@ -84,6 +96,35 @@ class UdpSender:
             self.sock.sendto(data, self.remote)
         except (BlockingIOError, ConnectionResetError, OSError):
             pass  # a dropped telemetry packet must never stall the real-time loop
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+class UdpReceiver:
+    """Receive-only endpoint that never blocks, for parameter/control messages.
+
+    poll_latest() drains everything waiting and returns only the newest packet
+    of the expected size (or None). Safe to call from inside a real-time loop.
+    """
+
+    def __init__(self, local_port: int, size: int, host: str = "127.0.0.1") -> None:
+        self.size = size
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        if hasattr(socket, "SIO_UDP_CONNRESET"):
+            self.sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+        self.sock.bind((host, local_port))
+        self.sock.setblocking(False)
+
+    def poll_latest(self) -> bytes | None:
+        latest = None
+        while True:
+            try:
+                data, _ = self.sock.recvfrom(256)
+            except (BlockingIOError, ConnectionResetError):
+                return latest
+            if len(data) == self.size:
+                latest = data
 
     def close(self) -> None:
         self.sock.close()

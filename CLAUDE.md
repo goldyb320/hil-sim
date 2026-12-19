@@ -40,10 +40,18 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
   No I/O, no timing, no global state. Must be unit-testable.
 - `control/`: controllers only see what a real controller would (measured signals,
   setpoints) and output actuator commands. They never read plant state directly.
-- `sim/`: integrators and (later) the fixed-step real-time executive.
-- `io/` (later): the I/O abstraction layer. One interface, swappable backends
-  (virtual now, real hardware later). The plant and controller must not know
+- `sim/`: integrators and the fixed-step real-time executive (`executive.py`).
+- `io/`: the I/O abstraction layer. One interface, swappable backends
+  (UDP now in `udp.py`, serial/CAN later). The plant and controller must not know
   which backend is in use.
+- `runlog.py`: saving/loading runs to `logs/`. Never write files inside the
+  real-time loop; record into preallocated arrays and save after the run.
+- The UI (`scripts/dashboard.py`) is a separate process. The plant never waits
+  for it: telemetry is fire-and-forget UDP. A UI must never be able to stall the
+  real-time loop. Live parameters go the other way as complete desired state,
+  resent at 10 Hz, and the real-time side only ever polls for them (never blocks).
+- Ports: plant 5005, controller 5006, dashboard telemetry 5007, controller params
+  5008, plant params 5009.
 - Scripts in `scripts/` wire things together; library code never imports from scripts.
 
 ## Conventions
@@ -58,11 +66,23 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
 
 ## Commands
 
-- Install: `pip install -e ".[dev]"` (inside `.venv`)
+- Ben develops on Windows in a **Command Prompt** terminal (not WSL).
+- Install: `pip install -e ".[dev,ui]"` (inside `.venv`; activate with `.venv\Scripts\activate`)
 - Test: `pytest`
 - Lint: `ruff check .` / format: `ruff format .`
-- Milestone 1 demo: `python scripts/run_step_response.py`
+- SIL rig: `python scripts/dashboard.py`, then `python scripts/sil_controller.py`,
+  then `python scripts/sil_plant.py --t-end 30 --no-plot` (separate terminals, in that order)
+- Replot runs: `python scripts/plot_run.py`
+
+## Keep the docs current
+
+After each step, update: `docs/roadmap.md` (tick items), the "Current status" line
+below, `README.md` if what the project can do changed, and `docs/learning-notes.md`
+(concepts, experiments with real numbers, debugging lessons, interview questions).
 
 ## Current status
 
-Milestone 1 (MIL, DC motor). See `docs/roadmap.md`. Update this line as milestones complete.
+Milestones 1 (MIL) and 2 (SIL) done. Milestone 3 (operator interface): step 1
+(live dashboard) and step 2 (live setpoint/gain/load controls) done. Open: bumpless
+Ki changes in `PIController` (Ben's exercise), then step 3, fault-injection controls.
+See `docs/roadmap.md`.
