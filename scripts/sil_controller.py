@@ -24,6 +24,7 @@ Usage:
 import argparse
 
 from hil_sim.control.pi_controller import PIController
+from hil_sim.control.plausibility import SensorPlausibility
 from hil_sim.io.udp import COMMAND, CTRL_PARAMS, SENSOR, UdpEndpoint, UdpReceiver
 
 
@@ -41,6 +42,8 @@ def main() -> None:
     dt = 1.0 / args.ctrl_hz
     setpoint = args.setpoint
     ctrl = PIController(kp=args.kp, ki=args.ki, output_min=-12.0, output_max=12.0)
+    detector = SensorPlausibility()
+    v_prev = 0.0
     link = UdpEndpoint(local_port=args.port, remote_port=args.plant_port)
     params = UdpReceiver(local_port=args.param_port, size=CTRL_PARAMS.size)
 
@@ -56,7 +59,15 @@ def main() -> None:
         seq, _t_s, omega, i_a, v_bus = SENSOR.unpack(data)
         ctrl.output_min = -v_bus
         ctrl.output_max = v_bus
+
+        faulted = detector.check(v_prev, i_a, omega)
+
         v = ctrl.update(setpoint, omega, dt)
+
+        if faulted:
+            v = 0.0
+        v_prev = v
+
         link.send(COMMAND.pack(seq, v, setpoint, ctrl.kp, ctrl.ki))
         count += 1
 

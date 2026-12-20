@@ -120,10 +120,7 @@ def test_no_windup_overshoot_after_supply_sag(rig):
     assert peak < 500 * 1.03, f"overshot to {peak:.0f} rad/s ({100 * (peak / 500 - 1):.1f}%)"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="No sensor plausibility check: a frozen speed reading isn't detected (roadmap exercise)",
-)
+
 def test_frozen_sensor_is_detected_and_made_safe(rig):
     """Frozen speed sensor, then a load hits: within 0.5 s of the load the system must
     either still hold speed within 10%, or have gone safe (0 V applied)."""
