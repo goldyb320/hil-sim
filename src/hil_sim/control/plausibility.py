@@ -43,7 +43,7 @@ class SensorPlausibility:
         else:
             self.bad_ticks = 0
 
-        #(never set it back to False here)
+        # (never set it back to False here)
 
         if self.bad_ticks >= self.hold_ticks:
             self.faulted = True
@@ -52,5 +52,6 @@ class SensorPlausibility:
 
     def reset(self) -> None:
         """Clear the fault and the counter"""
+        print("controller: speed sensor implausible, output disabled")
         self.bad_ticks = 0
         self.faulted = False

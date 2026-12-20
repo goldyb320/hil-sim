@@ -20,7 +20,6 @@ the test unexpectedly passes, and pytest reports XPASS(strict) as a failure on
 purpose: remove that xfail mark so the requirement is guarded from then on.
 """
 
-import pytest
 from rig import Fault, RigState, at
 
 # ---------------------------------------------------------------- requirements met today
@@ -82,11 +81,6 @@ def test_sensor_noise_jitter_scales_with_kp(rig):
     assert worst < 10, f"true speed strayed {worst:.1f} rad/s from setpoint"
 
 
-
-# @pytest.mark.xfail(
-#     strict=True,
-#     reason="Bumpless Ki changes not implemented in PIController yet (roadmap exercise)",
-# )
 def test_changing_ki_does_not_kick_the_output(rig):
     """Changing Ki at steady state must not move the voltage by more than 0.5 V."""
     rec = rig.run(duration=2.5, events=[at(1.0, ki=1.0)])
@@ -98,13 +92,6 @@ def test_changing_ki_does_not_kick_the_output(rig):
     assert abs(kick) < 0.5, f"output kicked {kick:+.2f} V when Ki changed"
 
 
-# @pytest.mark.xfail(
-#     strict=True,
-#     reason=(
-#         "Anti-windup only knows the nominal 12 V limit; the controller isn't told the "
-#         "real supply voltage yet (roadmap exercise)"
-#     ),
-# )
 def test_no_windup_overshoot_after_supply_sag(rig):
     """2 s supply sag to 4 V at 500 rad/s: overshoot after recovery under 3%."""
     rec = rig.run(
@@ -118,7 +105,6 @@ def test_no_windup_overshoot_after_supply_sag(rig):
     peak = rec.max_in("omega_rad_s", t_back, t_back + 1.0)
 
     assert peak < 500 * 1.03, f"overshot to {peak:.0f} rad/s ({100 * (peak / 500 - 1):.1f}%)"
-
 
 
 def test_frozen_sensor_is_detected_and_made_safe(rig):

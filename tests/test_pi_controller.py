@@ -45,6 +45,7 @@ def test_integral_unwinds_when_error_reverses_while_saturated():
     assert out == 12.0
     assert c.i_term < before  # allowed to shrink, pulling the output back down
 
+
 def test_changing_ki_does_not_kick_the_output():
     c = make()
     c.i_term = 5.0  # holding 5 V at steady state
