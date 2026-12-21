@@ -125,7 +125,7 @@ def cobs_decode(data: bytes) -> bytes | None:
         code = data[i]
         if code == 0:
             return None
-        if i + code > len(data) + 1: #not enough bytes left for this block
+        if i + code > len(data): #not enough bytes left for this block
             return None
         if 0 in data[i + 1:i + code]: #a zero appeared inside the block
             return None
