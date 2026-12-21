@@ -20,6 +20,7 @@ forgotten, and for interview prep. Newest milestone at the bottom.
    - [8f. Fault injection from the dashboard](#8f-fault-injection-from-the-dashboard)
    - [8g. Scripted scenarios: the rig as a test bench](#8g-scripted-scenarios-the-rig-as-a-test-bench)
    - [8h. Fixing the controller: bumpless Ki and bus-aware anti-windup](#8h-fixing-the-controller-bumpless-ki-and-bus-aware-anti-windup)
+   - [8i. Catching a lying sensor: the voltage residual](#8i-catching-a-lying-sensor-the-voltage-residual)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -925,6 +926,61 @@ benches do the same (pre-test checks / "bench self-test").
 
 ---
 
+## 8i. Catching a lying sensor: the voltage residual
+
+The last gap: with the speed reading frozen, a load hit and the controller did
+nothing (motor sagged to 303 rad/s while the reading said 500). A frozen value
+*looks* perfectly healthy on its own, so the check has to compare it with
+something independent. The controller already gets two other measurements:
+voltage (what it applied) and current.
+
+**The physics:** a DC motor obeys `V = R·i + L·di/dt + Ke·ω`. Ignore the small
+L·di/dt term and compute the residual every tick:
+
+    r = V_applied − R·i_a − Ke·ω_measured
+
+- Honest sensor: r ≈ 0 (e.g. 7.05 − 2.05 − 5.00 = 0 V).
+- Frozen at 500 rad/s while the motor slows under load: r goes negative
+  (5.05 − 2.05 − 5.00 = −2 V in the hand example).
+
+This is **analytical redundancy**: the motor model is a second, "virtual" speed
+sensor. No extra hardware.
+
+**The rule** (`control/plausibility.py`, `SensorPlausibility`): trip when
+|r| > 0.5 V for **20 ticks in a row** (20 ms), then **latch** at 0 V until
+`reset()`. Two details matter:
+- **Use the previous tick's voltage.** The current measured now was produced by
+  the voltage applied last tick; pairing it with this tick's command compares
+  cause and effect from different moments.
+- **Use the voltage actually sent** (after clamping to ±v_bus and after the
+  fault override), so a supply sag or the trip itself doesn't confuse it.
+
+**Why "N ticks in a row" and not just a threshold:** a naive "reading hasn't
+changed" check fails (a healthy sim repeated identical readings for 1676
+ticks), and a bare threshold false-trips on transients. Offline run with the
+real plant and controller (Kp 0.05, Ki 0.5):
+
+| Run | max \|r\| | longest stretch over 0.5 V | result |
+|---|---|---|---|
+| Healthy: start 0→500, step to 800, load 0.02 N·m | 1.59 V | **1 tick** | never trips |
+| Frozen at 1.0 s, load at 1.5 s | 6.98 V | 1470 ticks | trips at 1.549 s (49 ms after the load) |
+
+So transients do cross the threshold (the L·di/dt term at startup), but only
+for a single tick: the 20-tick hold has a 20× margin. Result: **7 passed**,
+every scenario enforced.
+
+**Things to remember for the MCU port:**
+- While faulted, the PI update still runs, so its I term keeps acting on a
+  frozen reading. Harmless while the fault latches forever; if a reset is ever
+  added, skip or reset the controller while faulted to avoid a kick on restart.
+- The trip is silent. On the MCU, report it as a fault flag in the reply packet.
+- "Safe" depends on the load: at 0 V, this sim's constant load torque drives
+  the motor *backwards* (−191 rad/s by 2.0 s). Real friction loads just stop; a
+  hoist or a vehicle on a hill would need a brake. 0 V is a safe state only if
+  the mechanics are.
+
+---
+
 ## 9. Debugging lessons
 
 - **Check the simulator before blaming the device.** Euler instability and the
@@ -956,6 +1012,10 @@ benches do the same (pre-test checks / "bench self-test").
 - **Commit the files, not the zip:** committing `docs/user-guide-update.zip` put
   the archive in the repo instead of the guide. Extract into the repo folder first,
   then `git add`.
+- **CI red from an unused import:** after removing the last `xfail` mark,
+  `import pytest` in `scenarios/test_scenarios.py` was unused; `ruff check .`
+  in CI failed even though every test passed. Run `ruff check . --fix` and
+  `ruff format .` before committing.
 - **`OSError: [WinError 10048] Only one usage of each socket address`:** the
   port is already taken, usually by an old copy of the controller still
   waiting. Stop it with Ctrl+C, or find it with `netstat -ano | findstr :5006`
@@ -1113,6 +1173,14 @@ Verify the rig was healthy before judging: the device under test was running and
 responding, data was recorded, preconditions held (e.g. the motor actually reached
 the setpoint before the disturbance). A dead or disconnected DUT can "pass" checks
 like "no overshoot" or "went to a safe state".
+
+**How do you detect a sensor that's lying (e.g. a frozen speed reading)?**
+A stuck value looks valid on its own, so compare it with independent
+information. Analytical redundancy: use a model to predict one signal from
+others, e.g. a DC motor's `V − R·i − Ke·ω` should be ≈ 0. Trip only when the
+residual stays large for a sustained time (transients cross briefly), latch to
+a safe state, and report the fault. Alternatives: a second sensor (hardware
+redundancy), range/rate checks, or comparing with an observer's estimate.
 
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.

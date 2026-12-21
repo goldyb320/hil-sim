@@ -100,9 +100,9 @@ debugging lessons, interview questions).
 ## Current status
 
 Milestones 1 (MIL), 2 (SIL) and 3 (operator interface: dashboard, live controls,
-fault injection, scrollable history, scripted pass/fail scenarios) done. Next:
-Milestone 4 (PIL, controller on a real MCU; Ben has an ESP32 dev board, no CAN
-adapter, so the link is USB serial). Controller exercises: bumpless Ki and
-bus-voltage-aware anti-windup done (scenarios enforce them); sensor plausibility
-check (frozen speed reading, via a current/voltage consistency check) still open
-and guarded by a strict-xfail scenario.
+fault injection, scrollable history, scripted pass/fail scenarios) done. All three
+controller exercises done and enforced (bumpless Ki, bus-voltage-aware anti-windup,
+frozen-sensor plausibility check): `pytest` 38 passed, `pytest scenarios` 7 passed.
+Now: Milestone 4 (PIL). ESP32-S3-DevKitC-1 on order (old WROOM left at school);
+PlatformIO toolchain builds. Link is USB serial; CAN parts (CANable, SN65HVD230)
+ordered for later. Next: step 2 (serial framing + CRC, `--link serial`, fake board).

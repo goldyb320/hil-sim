@@ -217,6 +217,7 @@ dashboard open), plays a timeline, and checks the recorded log against requireme
 Results:
 - **PASSED**: requirement met.
 - **XFAIL**: a known gap the controller doesn't meet yet (the exercises in the roadmap). Expected.
+  (Right now there are none: all 7 scenarios pass.)
 - **XPASS(strict)** shown as a failure: a known gap now passes. Your fix worked: delete that
   test's `@pytest.mark.xfail(...)` lines so it's enforced from now on.
 - A **warning** about overruns means the machine didn't keep real time during that run.

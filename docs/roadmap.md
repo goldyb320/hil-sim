@@ -34,11 +34,20 @@ the scenario XPASSes and pytest flags it: remove the xfail mark.
       so changing Ki no longer kicks the output (was +5.05 V)
 - [x] Anti-windup that knows the real voltage limit: plant sends bus voltage and
       motor current in SENSOR; controller uses ±v_bus as its limits every tick
-- [ ] Sensor plausibility checks: detect a frozen/stuck speed reading and go safe
-      (plan: residual V − R·i − Ke·ω_meas from the new current measurement)
+- [x] Sensor plausibility check: residual V − R·i − Ke·ω_meas, trip after 20 bad
+      ticks in a row (|r| > 0.5 V), latch at 0 V (`control/plausibility.py`)
 
-## Milestone 4: PIL (next)
-- [ ] Controller on a real MCU, talking to the sim over serial or CAN
+All three exercises are done; every scenario is enforced (7 passed, no xfails).
+
+## Milestone 4: PIL (in progress)
+Board: ESP32-S3-DevKitC-1 (ordered), link: USB serial; CAN (CANable + SN65HVD230) later.
+- [x] PlatformIO installed; ESP32-S3 toolchain builds without a board
+- [ ] Step 1: measure the serial link's round-trip latency (UART port vs native USB)
+- [ ] Step 2: framed serial protocol with CRC, `--link udp|serial` in the plant,
+      a fake board (Python) to test it end to end before the hardware arrives
+- [ ] Step 3: controller in C++ on the ESP32 (PI + anti-windup + plausibility check)
+- [ ] Step 4: scenarios on hardware; compare SIL vs PIL
+- [ ] Optional: CAN as a second link (ESP32 TWAI + CANable, python-can)
 
 ## Milestone 5: HIL
 - [ ] Electrical I/O front end (DAC/ADC, PWM capture, encoder emulation)
