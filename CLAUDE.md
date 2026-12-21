@@ -73,6 +73,11 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
 - `scripts/fake_board.py` pretends to be the ESP32 (same serial protocol over
   `socket://localhost:5020`, runs Ben's controller). `pytest scenarios --link fake`
   runs the whole suite through it (fake board on 5025).
+- `firmware/pil_controller/` (PlatformIO, ESP32-S3, Arduino): `lib/hil/` is plain C++
+  (framing, protocol, controller) so it unit-tests on the PC (`env:native`, Unity);
+  `src/main.cpp` is the serial loop. Same split as Python: Ben writes `framing.cpp`'s
+  three algorithms, `controller.cpp` and the control step; Claude the rest. MCU rules:
+  float not double, no heap after setup, no Serial.print (Serial is the link).
 - Scripts in `scripts/` wire things together; library code never imports from scripts.
 
 ## Conventions

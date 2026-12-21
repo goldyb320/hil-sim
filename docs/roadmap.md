@@ -50,6 +50,11 @@ Board: ESP32-S3-DevKitC-1 (ordered), link: USB serial; CAN (CANable + SN65HVD230
   - [x] 2c: `scripts/fake_board.py`, plant `--link serial`, params forwarded to the
         board, `pytest scenarios --link fake` (7 passed)
 - [ ] Step 3: controller in C++ on the ESP32 (PI + anti-windup + plausibility check)
+  - [x] Firmware skeleton (`firmware/pil_controller`): serial loop, protocol, frame
+        reader, LED, session reset, PC unit tests (Claude)
+  - [ ] Port CRC-16 and COBS to C++ (`lib/hil/framing.cpp`, Ben)
+  - [ ] Port PI controller and plausibility check (`lib/hil/controller.cpp`, Ben)
+  - [ ] Control step in `src/main.cpp` (Ben); firmware builds clean
 - [ ] Step 4: scenarios on hardware; compare SIL vs PIL
 - [ ] Optional: CAN as a second link (ESP32 TWAI + CANable, python-can)
 
