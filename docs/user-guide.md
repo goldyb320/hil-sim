@@ -235,6 +235,38 @@ The normal `pytest` (and CI on GitHub) runs only the fast unit tests in `tests\`
 
 ---
 
+## 7b. The serial link and the fake board (Milestone 4)
+
+The plant can reach its controller over a **serial link** instead of UDP, which is
+how it will talk to the ESP32. Until the board arrives, `fake_board.py` plays the
+board: same protocol, same controller, over a local TCP socket that pyserial opens
+like a serial port.
+
+```bat
+:: terminal 1 (optional): python scripts\dashboard.py
+:: terminal 2:
+python scripts\fake_board.py
+:: terminal 3:
+python scripts\sil_plant.py --link serial --serial-port socket://localhost:5020 --t-end 30 --no-plot
+```
+
+The dashboard works unchanged: in serial mode the plant forwards its setpoint/gain
+changes to the board. The plant's summary gains a `link:` line: good frames, bad
+frames (failed CRC or framing, dropped and never acted on) and unexpected frames.
+
+To see the CRC at work: `python scripts\fake_board.py --corrupt 0.002`. Expect a
+few percent bad frames, a slightly higher command age, and the motor still on target.
+
+Whole scenario suite through the fake board: `pytest scenarios --link fake`.
+
+When the real board arrives: flash it, find its port (Device Manager → Ports), and
+use `--serial-port COM5` (your number) instead of the `socket://` address.
+
+Setup: the serial link needs **pyserial**, now included in the dev extras. After
+pulling, rerun `pip install -e ".[dev,ui]"` once.
+
+---
+
 ## 8. Offline and timing tools
 
 Single-process tools from Milestones 1–2 (no dashboard):
@@ -267,6 +299,19 @@ python scripts\run_realtime.py                                     :: motor + co
 | `--spin-us` | 800 | hybrid wait spin window [µs] |
 | `--port`, `--ctrl-port`, `--ui-port`, `--param-port` | 5005, 5006, 5007, 5009 | UDP ports |
 
+| `--link` | udp | `udp`: talk to `sil_controller.py`; `serial`: talk to a board (or the fake board) |
+| `--serial-port` | | for `--link serial`: `COM5`, or `socket://localhost:5020` for the fake board |
+| `--baud` | 921600 | serial baud rate (ignored by `socket://`) |
+| `--ctrl-param-port` | 5008 | `--link serial` only: where the plant receives the dashboard's setpoint/gains to forward to the board |
+
+### `fake_board.py`
+| Option | Default | Meaning |
+|---|---|---|
+| `--tcp-port` | 5020 | the plant connects with `--serial-port socket://localhost:5020` |
+| `--setpoint`, `--kp`, `--ki` | 500, 0.05, 0.5 | initial values (the dashboard can change them, via the plant) |
+| `--corrupt` | 0 | chance per sent byte of flipping one bit (tests the CRC; e.g. 0.002) |
+| `--seed` | 0 | random seed for `--corrupt` |
+
 ### `sil_controller.py`
 | Option | Default | Meaning |
 |---|---|---|
@@ -295,6 +340,8 @@ Every script also has `--help`.
 | 5008 | dashboard → controller | setpoint, Kp, Ki |
 | 5009 | dashboard → plant | load override and fault settings |
 | 5015–5019 | scenario suite | its own private copy of the above |
+| 5020 | plant ↔ fake board | serial protocol over TCP (`socket://localhost:5020`) |
+| 5025 | scenario suite | fake board for `pytest scenarios --link fake` |
 
 All on `127.0.0.1` (this computer only). If Windows Firewall asks about Python, allow it
 on **Private networks**.
@@ -335,6 +382,14 @@ The terminal started before the install. Fully quit and reopen VS Code (or use
 **Scenarios fail with odd numbers (e.g. "setpoint never changed", "dipped 139%")**
 The controller probably crashed. Run `python scripts\sil_controller.py` by itself to
 see its error. (The scenario rig now reports this directly as "controller crashed".)
+
+**`--link serial`: `ConnectionRefusedError` / "could not open port socket://..."**
+The fake board isn't running (or is on another port). Start `fake_board.py` first; it
+waits 60 s for the plant, then exits.
+
+**`ModuleNotFoundError: No module named 'serial'`**
+pyserial isn't installed: `pip install -e ".[dev,ui]"` (note: the package is `pyserial`,
+not `serial`; `pip install serial` installs something unrelated).
 
 **Plant prints "NO commands received"**
 The controller wasn't running (or was on other ports). Start the controller first.

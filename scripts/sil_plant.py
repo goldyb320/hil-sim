@@ -36,6 +36,12 @@ the two other measurements every real motor drive has. A controller can use the
 bus voltage as its true output limit (so anti-windup works during a supply sag)
 and the current to cross-check the speed reading (to catch a frozen sensor).
 
+Controller link (Milestone 4): --link udp (default) talks to sil_controller.py;
+--link serial talks to a board on --serial-port (COM5, or socket://localhost:5020
+for scripts/fake_board.py), framed with CRC (hil_sim.io.serial_link). The board
+has only that one link, so in serial mode the plant also listens for the
+dashboard's CTRL_PARAMS on --ctrl-param-port and forwards them to the board.
+
 Every run is saved to logs/<timestamp>_sil_plant[_<tag>]/ (meta.json + data.csv)
 once it finishes. Replot or compare runs with scripts/plot_run.py.
 
@@ -47,6 +53,8 @@ Usage:
     python scripts/sil_plant.py --t-end 8 --load-time 5 --watchdog-ms 0
     python scripts/sil_plant.py --tag kp005 --no-plot
     python scripts/sil_plant.py --t-end 60 --no-plot    # long run to watch on the dashboard
+    python scripts/sil_plant.py --link serial --serial-port socket://localhost:5020 --no-plot
+    python scripts/sil_plant.py --link serial --serial-port COM5 --no-plot   # real board
 """
 
 import argparse
@@ -55,13 +63,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from hil_sim.io.faults import FaultInjector, FaultSettings
+from hil_sim.io.link import ControllerLink, UdpControllerLink
 from hil_sim.io.udp import (
-    COMMAND,
+    CTRL_PARAMS,
     PLANT_PARAMS,
-    SENSOR,
     TELEMETRY,
     Fault,
-    UdpEndpoint,
     UdpReceiver,
     UdpSender,
 )
@@ -92,7 +99,22 @@ def main() -> None:
     ap.add_argument("--param-port", type=int, default=5009, help="port for live load control")
     ap.add_argument("--port", type=int, default=5005, help="port this process listens on")
     ap.add_argument("--ctrl-port", type=int, default=5006, help="port the controller listens on")
+    ap.add_argument(
+        "--link", choices=["udp", "serial"], default="udp", help="how to reach the controller"
+    )
+    ap.add_argument(
+        "--serial-port", default="", help="serial port for --link serial: COM5, socket://host:port"
+    )
+    ap.add_argument("--baud", type=int, default=921600, help="baud rate for --link serial")
+    ap.add_argument(
+        "--ctrl-param-port",
+        type=int,
+        default=5008,
+        help="--link serial: port to receive dashboard CTRL_PARAMS on (forwarded to the board)",
+    )
     args = ap.parse_args()
+    if args.link == "serial" and not args.serial_port:
+        ap.error("--link serial needs --serial-port (e.g. COM5 or socket://localhost:5020)")
 
     tick_dt = 1.0 / args.ctrl_hz
     substeps = max(1, round(tick_dt / args.plant_dt))
@@ -101,7 +123,15 @@ def main() -> None:
     wd_ticks = round(args.watchdog_ms / 1000 / tick_dt) if args.watchdog_ms > 0 else None
 
     p = DCMotorParams()
-    link = UdpEndpoint(local_port=args.port, remote_port=args.ctrl_port)
+    link: ControllerLink
+    if args.link == "serial":
+        from hil_sim.io.serial_link import SerialControllerLink  # needs pyserial
+
+        link = SerialControllerLink(args.serial_port, args.baud)
+        ctrl_params = UdpReceiver(local_port=args.ctrl_param_port, size=CTRL_PARAMS.size)
+    else:
+        link = UdpControllerLink(local_port=args.port, remote_port=args.ctrl_port)
+        ctrl_params = None
     ui = UdpSender(remote_port=args.ui_port)
     params = UdpReceiver(local_port=args.param_port, size=PLANT_PARAMS.size)
     x = np.zeros(2)
@@ -127,10 +157,15 @@ def main() -> None:
 
     def step(k: int) -> None:
         nonlocal x, v, v_cmd, last_cmd_seq, ctrl_cfg, load_override
-        data = link.recv_latest()  # always drain the socket, even if the link is "cut"
-        if data is not None and faults.command_passes():
-            last_cmd_seq, v_cmd, *cfg = COMMAND.unpack(data)
-            ctrl_cfg = tuple(cfg)
+        cmd = link.poll_command()  # always drain the link, even if it is "cut"
+        if cmd is not None and faults.command_passes():
+            last_cmd_seq, v_cmd = cmd.seq, cmd.v_cmd
+            ctrl_cfg = (cmd.setpoint, cmd.kp, cmd.ki)
+
+        if ctrl_params is not None:  # PIL: pass the dashboard's setpoint/gains on to the board
+            wanted = ctrl_params.poll_latest()
+            if wanted is not None:
+                link.send_params(*CTRL_PARAMS.unpack(wanted))
 
         live = params.poll_latest()
         if live is not None:
@@ -150,7 +185,7 @@ def main() -> None:
         t = k * tick_dt
         measured = faults.sensor(x[1])
         if measured is not None:
-            link.send(SENSOR.pack(k, t, measured, x[0], faults.bus_voltage(args.v_bus)))
+            link.send_sensor(k, t, measured, x[0], faults.bus_voltage(args.v_bus))
 
         if load_override is not None:
             t_load = load_override
@@ -189,14 +224,18 @@ def main() -> None:
             )
         )
 
+    where = args.serial_port if args.link == "serial" else f"UDP port {args.ctrl_port}"
     print(
         f"plant: running {args.t_end:g} s in real time at {args.ctrl_hz:g} Hz, "
-        f"sending to controller on port {args.ctrl_port} ..."
+        f"controller on {where} ..."
     )
     log = FixedStepExecutive(tick_dt, spin_s=args.spin_us * 1e-6).run(step, n)
+    link_stats = link.stats()
     link.close()
     ui.close()
     params.close()
+    if ctrl_params is not None:
+        ctrl_params.close()
 
     print(log.summary())
     got = age[~np.isnan(age)]
@@ -207,6 +246,13 @@ def main() -> None:
         print(
             f"  command age: median {np.median(got):.0f} ticks, max {got.max():.0f} ticks, "
             f"{stale} ticks used a command older than 1 tick"
+        )
+    if link_stats:
+        print(
+            "  link: "
+            f"{link_stats['link_good_frames']} good frames, "
+            f"{link_stats['link_bad_frames']} bad (CRC/framing), "
+            f"{link_stats['link_unexpected_frames']} unexpected"
         )
     if wd_ticks:
         print(
@@ -245,6 +291,7 @@ def main() -> None:
             "watchdog_ticks": int(tripped.sum()),
             "fault_ticks": int(np.count_nonzero(fault_log)),
             "final_speed_rad_s": float(speed[-1]),
+            **link_stats,
         },
     )
     print(f"  saved run to {folder}")
@@ -277,7 +324,8 @@ def main() -> None:
     axs[2].set_ylabel("command age [ticks]")
     axs[2].set_xlabel("time [s]")
     wd_txt = f"watchdog {args.watchdog_ms:g} ms" if wd_ticks else "watchdog OFF"
-    fig.suptitle(f"SIL over UDP: {args.ctrl_hz:g} Hz, {wd_txt}, overruns {log.overruns}/{n}")
+    over = "serial" if args.link == "serial" else "UDP"
+    fig.suptitle(f"Plant over {over}: {args.ctrl_hz:g} Hz, {wd_txt}, overruns {log.overruns}/{n}")
     plt.tight_layout()
     plt.show()
 

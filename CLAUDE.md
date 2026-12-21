@@ -42,7 +42,9 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
   setpoints) and output actuator commands. They never read plant state directly.
 - `sim/`: integrators and the fixed-step real-time executive (`executive.py`).
 - `io/`: the I/O abstraction layer. One interface, swappable backends
-  (UDP now in `udp.py`, serial/CAN later). The plant and controller must not know
+  (`link.py`: `ControllerLink` with `UdpControllerLink` for SIL and
+  `serial_link.py`'s `SerialControllerLink` for PIL, framed by `framing.py`
+  (CRC-16 + COBS, Ben's); CAN later). The plant and controller must not know
   which backend is in use.
 - `runlog.py`: saving/loading runs to `logs/`. Never write files inside the
   real-time loop; record into preallocated arrays and save after the run.
@@ -65,6 +67,12 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
   controller never knows a fault is active. Log both true and measured speed.
 - Ports: plant 5005, controller 5006, dashboard telemetry 5007, controller params
   5008, plant params 5009.
+- Serial wire format (`serial_link.py`) is float32 with a type byte (SENSOR 0x01,
+  COMMAND 0x02 with a status byte, PARAMS 0x03). The firmware must match it exactly.
+  In serial mode the plant forwards dashboard CTRL_PARAMS to the board.
+- `scripts/fake_board.py` pretends to be the ESP32 (same serial protocol over
+  `socket://localhost:5020`, runs Ben's controller). `pytest scenarios --link fake`
+  runs the whole suite through it (fake board on 5025).
 - Scripts in `scripts/` wire things together; library code never imports from scripts.
 
 ## Conventions
@@ -87,6 +95,10 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
   then `python scripts/sil_plant.py --t-end 30 --no-plot` (separate terminals, in that order)
 - Replot runs: `python scripts/plot_run.py`
 - Scenario suite (real time, ~35 s, not in CI): `pytest scenarios` (`-v -s` shows logs/timing).
+  `pytest scenarios --link fake` runs it through the fake board over serial framing.
+- Serial path by hand: `python scripts/fake_board.py`, then
+  `python scripts/sil_plant.py --link serial --serial-port socket://localhost:5020 --no-plot`
+  (real board later: `--serial-port COM5`).
   It launches its own controller and plant on ports 5015-5019, so close nothing.
 
 ## Keep the docs current
@@ -105,4 +117,8 @@ controller exercises done and enforced (bumpless Ki, bus-voltage-aware anti-wind
 frozen-sensor plausibility check): `pytest` 38 passed, `pytest scenarios` 7 passed.
 Now: Milestone 4 (PIL). ESP32-S3-DevKitC-1 on order (old WROOM left at school);
 PlatformIO toolchain builds. Link is USB serial; CAN parts (CANable, SN65HVD230)
-ordered for later. Next: step 2 (serial framing + CRC, `--link serial`, fake board).
+ordered for later. Step 2 done: framing (Ben's CRC-16/COBS), link layer,
+`--link serial`, fake board; all 7 scenarios pass over UDP and over the fake board.
+Next: step 3, the controller in C++ on the ESP32 (firmware skeleton by Claude,
+control law, plausibility check and framing ported by Ben); step 1 (latency) when
+the board arrives.

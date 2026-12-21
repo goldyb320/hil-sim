@@ -21,6 +21,7 @@ forgotten, and for interview prep. Newest milestone at the bottom.
    - [8g. Scripted scenarios: the rig as a test bench](#8g-scripted-scenarios-the-rig-as-a-test-bench)
    - [8h. Fixing the controller: bumpless Ki and bus-aware anti-windup](#8h-fixing-the-controller-bumpless-ki-and-bus-aware-anti-windup)
    - [8i. Catching a lying sensor: the voltage residual](#8i-catching-a-lying-sensor-the-voltage-residual)
+   - [8j. PIL step 2: framing, the link layer, and a fake board](#8j-pil-step-2-framing-the-link-layer-and-a-fake-board)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -981,6 +982,67 @@ every scenario enforced.
 
 ---
 
+## 8j. PIL step 2: framing, the link layer, and a fake board
+
+**What changes in PIL:** only the wire between plant and controller. The plant,
+dashboard, faults and scenarios stay; the controller moves from a Python process
+(UDP) to the ESP32 (USB serial). So step 2 makes that wire swappable and gets the
+serial version working before the board exists.
+
+**Why serial needs framing.** UDP delivers whole packets (envelopes). A serial
+port delivers a continuous byte stream with no boundaries, and bytes can be lost
+or garbled (the ESP32 even prints a boot log when it resets). Two jobs:
+- **Where does a message end?** COBS rewrites each message so `0x00` never occurs
+  inside it; `0x00` then marks the end of every frame. A receiver that joins
+  mid-stream or after garbage just waits for the next `0x00` and is in sync:
+  **self-synchronizing**. (The alternative, start byte + length, can be fooled
+  when the start byte appears inside the data.)
+- **Did it arrive intact?** A CRC-16 (CCITT, polynomial `0x1021`) is the remainder
+  of dividing the message, as one big binary number, by an agreed divisor. It
+  depends on every bit and its position, so it catches any single flipped bit,
+  any burst up to 16 bits, swapped bytes; random garbage passes ~1 in 65,536.
+  Why it matters here: one flipped bit turns a 2.0 V float32 command into
+  3.7 × 10¹⁹ V (clamped to full throttle).
+
+Frame = `COBS(payload + CRC16) + 0x00`. I wrote the three algorithms
+(`crc16_ccitt`, `cobs_encode`, `cobs_decode`); they get ported to C++ next.
+
+**Wire format: float32 with a type byte.** At 921600 baud the link moves ~92
+bytes/ms; SENSOR is 21 B (25 B framed, ~0.27 ms), COMMAND 22 B (26 B framed).
+Doubles would be 36+ B, and the ESP32's FPU is single precision anyway. A type
+byte (SENSOR 0x01, COMMAND 0x02, PARAMS 0x03) lets one link carry several
+messages: the board has only this one connection, so the plant **forwards the
+dashboard's setpoint/gains** to it. COMMAND also carries a status byte (bit 0:
+sensor fault latched), the "report the trip" item from 8i.
+
+**The link layer** (`io/link.py`): the plant only calls `send_sensor`,
+`poll_command` and `send_params`. `UdpControllerLink` (SIL) and
+`SerialControllerLink` (PIL) implement them; `--link udp|serial` picks one. Same
+plant, dashboard and scenarios for a Python controller or a real MCU.
+
+**The fake board** (`scripts/fake_board.py`) speaks the exact serial protocol
+over a TCP socket that pyserial opens like a serial port (`socket://`), running
+the same controller code. When the board arrives it's replaced by a COM port.
+
+### Results (cloud test run, 3 s at 1 kHz, setpoint 500)
+| Run | good frames | bad frames | command age (median / max) | final speed |
+|---|---|---|---|---|
+| UDP (SIL) | n/a | n/a | 1 / 4 ticks | 500.00 rad/s |
+| Serial via fake board | 2999 | 0 | 1 / 2 ticks | 500.00 rad/s |
+| Fake board `--corrupt 0.002` (155 bits flipped) | 2843 | 157 | 1 / 3 ticks | 500.00 rad/s |
+
+- Every damaged frame was rejected; none was acted on. The plant just kept the
+  previous command for a tick (command age up to 3), well inside the 20 ms
+  watchdog. Losing ~5% of commands didn't move the motor.
+- 155 flips made 157 bad frames, not 155: a flip that *creates* a `0x00` splits one
+  frame into two bad ones; a flip that *destroys* a delimiter merges two frames
+  into one bad one (two commands lost). Framing errors and CRC errors both end up
+  as "drop it".
+- `pytest scenarios --link fake`: **7 passed**, the whole suite through serial
+  framing and parameter forwarding.
+
+---
+
 ## 9. Debugging lessons
 
 - **Check the simulator before blaming the device.** Euler instability and the
@@ -1012,6 +1074,17 @@ every scenario enforced.
 - **Commit the files, not the zip:** committing `docs/user-guide-update.zip` put
   the archive in the repo instead of the guide. Extract into the repo folder first,
   then `git add`.
+- **Off-by-one at the boundary (COBS decode):** the length check was
+  `i + code > len(data) + 1`; it let a block exactly one byte short through
+  (`05 11 22 33` decoded instead of being rejected). The test used a block *two*
+  bytes short, so it passed. Test the edges (one short, exact, one over). In C++
+  the same bug reads past the end of the buffer.
+- **`in_waiting` isn't always a byte count:** on pyserial's `socket://` port it's
+  0 or 1 ("something is there"). Reading `in_waiting` bytes per tick took one byte
+  per tick: 115 of 3000 commands arrived and the watchdog held 0 V the whole run,
+  with zero CRC errors (nothing was corrupt, just read too slowly). Fix: with
+  `timeout=0`, `read(4096)` returns whatever has arrived. Symptom to remember:
+  command age climbing steadily = the reader is falling behind.
 - **CI red from an unused import:** after removing the last `xfail` mark,
   `import pytest` in `scenarios/test_scenarios.py` was unused; `ruff check .`
   in CI failed even though every test passed. Run `ruff check . --fix` and
@@ -1181,6 +1254,25 @@ others, e.g. a DC motor's `V − R·i − Ke·ω` should be ≈ 0. Trip only whe
 residual stays large for a sustained time (transients cross briefly), latch to
 a safe state, and report the fault. Alternatives: a second sensor (hardware
 redundancy), range/rate checks, or comparing with an observer's estimate.
+
+**Why does a serial protocol need framing, and how does COBS work?**
+A UART is a byte stream with no message boundaries, and bytes get lost or
+corrupted. Framing marks boundaries and lets a receiver resync. COBS replaces
+each zero with the distance to the next zero, so the encoded data has no zeros
+and `0x00` can delimit frames; any receiver resyncs at the next `0x00`. Overhead
+is 1 byte per 254. Pair it with a CRC so corrupted frames are dropped.
+
+**What is a CRC, and why not a simple checksum?**
+The remainder of dividing the message (as a binary polynomial) by a standard
+generator, computed with shifts and XOR. Unlike a byte sum it depends on bit
+position, so it catches swapped bytes, all single-bit errors and bursts up to its
+width. Ethernet uses CRC-32, CAN has a CRC-15 in every frame (done in hardware).
+
+**What is a fake/emulated DUT and why build one?**
+A software stand-in that speaks the device's exact protocol. It lets the test
+infrastructure (framing, link handling, scenarios) be developed and debugged
+before hardware exists, isolates rig bugs from firmware bugs, and can inject link
+faults (corrupted bytes) on demand.
 
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.

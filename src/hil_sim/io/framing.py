@@ -81,7 +81,6 @@ def cobs_encode(data: bytes) -> bytes:
                 if code == 0xFF: close the block and start a new one (as above)
         finally close the last block: out[code_index] = code
     """
-    # TODO(Ben): implement
     out = bytearray([0])
     code_index = 0 #current idx of the looked at code byte
     code = 1 #bytes in current block + 1

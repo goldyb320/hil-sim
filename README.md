@@ -33,6 +33,10 @@ Milestone 4 (PIL, controller on a real microcontroller). See `docs/roadmap.md`.
 - **Scroll back through the run:** the dashboard keeps the whole current run; pause
   "follow live" to scrub back, change the window width, and read stats for exactly
   the stretch on screen.
+- **Serial link for PIL:** the plant can reach its controller over a framed serial
+  link (CRC-16 + COBS, `src/hil_sim/io/serial_link.py`) instead of UDP
+  (`--link serial`). `scripts/fake_board.py` stands in for the microcontroller, so
+  the whole serial path (and every scenario) runs before the hardware arrives.
 - **Scripted scenarios:** `pytest scenarios` runs the real rig through timelines (setpoint
   steps, load steps, faults) and checks the recorded results against requirements, like
   a HIL test bench. Known controller gaps are tracked as expected failures.
@@ -60,6 +64,8 @@ Mac/Linux: `python3 -m venv .venv`, `source .venv/bin/activate`, then the same `
 | `python scripts\run_realtime.py` | Motor + controller in real time, one process |
 | `python scripts\plot_run.py` | Replot or overlay saved runs |
 | `pytest scenarios` | Scripted pass/fail scenarios on the live rig (~35 s, real time) |
+| `pytest scenarios --link fake` | The same scenarios through the fake board over serial framing |
+| `python scripts\fake_board.py` | Fake microcontroller on `socket://localhost:5020` (then run the plant with `--link serial`) |
 
 **Running the SIL rig with the dashboard** (three terminals, in this order; ports 5005–5009):
 

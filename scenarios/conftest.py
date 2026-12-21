@@ -10,9 +10,18 @@ from rig import Rig
 OVERRUN_WARN_FRAC = 0.05
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--link",
+        choices=["udp", "fake"],
+        default="udp",
+        help="controller link: udp (sil_controller.py) or fake (fake_board.py over serial framing)",
+    )
+
+
 @pytest.fixture
 def rig(request: pytest.FixtureRequest):
-    r = Rig(request.node.name)
+    r = Rig(request.node.name, link=request.config.getoption("--link"))
     yield r
     if r.last is not None:
         frac = r.last.overrun_frac()

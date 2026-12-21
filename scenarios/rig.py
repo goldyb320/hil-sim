@@ -12,6 +12,12 @@ What a run does:
 The checks then run on the plant's own full-rate log, not on telemetry, so a
 lost UDP packet can't make a test pass or fail.
 
+The controller can be reached two ways (pytest option --link, see conftest.py):
+    udp   sil_controller.py over UDP (default, the SIL rig)
+    fake  scripts/fake_board.py over the framed serial protocol (socket://), so
+          the plant's --link serial path is exercised exactly as the real
+          board will be, with no hardware
+
 This is the same pattern real HIL test benches use: a test sequencer drives the
 rig through its normal control interfaces and judges the recorded result.
 """
@@ -32,7 +38,14 @@ REPO = Path(__file__).resolve().parent.parent
 
 # A separate port set from the defaults (5005-5009), so scenarios can run while
 # a dashboard is open on the normal rig.
-PORTS = {"plant": 5015, "ctrl": 5016, "telemetry": 5017, "ctrl_params": 5018, "plant_params": 5019}
+PORTS = {
+    "plant": 5015,
+    "ctrl": 5016,
+    "telemetry": 5017,
+    "ctrl_params": 5018,
+    "plant_params": 5019,
+    "fake_board": 5025,
+}
 
 
 @dataclass(frozen=True)
@@ -65,8 +78,11 @@ def at(t: float, **changes) -> Event:
 
 
 class Rig:
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, link: str = "udp") -> None:
+        if link not in ("udp", "fake"):
+            raise ValueError(f"unknown link {link!r}: use 'udp' or 'fake'")
         self.name = name
+        self.link = link
         self.last: Recording | None = None
 
     def run(self, duration: float, events: list[Event], start: RigState | None = None) -> Recording:
@@ -78,17 +94,27 @@ class Rig:
         telem.bind(("127.0.0.1", PORTS["telemetry"]))
         telem.settimeout(0.002)
 
-        ctrl = subprocess.Popen(
-            [
-                sys.executable,
-                str(REPO / "scripts" / "sil_controller.py"),
-                f"--setpoint={state.setpoint}",
-                f"--kp={state.kp}",
-                f"--ki={state.ki}",
+        gains = [f"--setpoint={state.setpoint}", f"--kp={state.kp}", f"--ki={state.ki}"]
+        if self.link == "fake":
+            ctrl_cmd = ["fake_board.py", *gains, f"--tcp-port={PORTS['fake_board']}"]
+            # The plant talks to the fake board over serial framing and forwards the
+            # setpoint/gains it receives on the controller's param port.
+            plant_link = [
+                "--link=serial",
+                f"--serial-port=socket://localhost:{PORTS['fake_board']}",
+                f"--ctrl-param-port={PORTS['ctrl_params']}",
+            ]
+        else:
+            ctrl_cmd = [
+                "sil_controller.py",
+                *gains,
                 f"--port={PORTS['ctrl']}",
                 f"--plant-port={PORTS['plant']}",
                 f"--param-port={PORTS['ctrl_params']}",
-            ],
+            ]
+            plant_link = []
+        ctrl = subprocess.Popen(
+            [sys.executable, str(REPO / "scripts" / ctrl_cmd[0]), *ctrl_cmd[1:]],
             cwd=REPO,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -107,6 +133,7 @@ class Rig:
                 f"--ctrl-port={PORTS['ctrl']}",
                 f"--ui-port={PORTS['telemetry']}",
                 f"--param-port={PORTS['plant_params']}",
+                *plant_link,
             ],
             cwd=REPO,
             stdout=subprocess.PIPE,

@@ -43,8 +43,12 @@ All three exercises are done; every scenario is enforced (7 passed, no xfails).
 Board: ESP32-S3-DevKitC-1 (ordered), link: USB serial; CAN (CANable + SN65HVD230) later.
 - [x] PlatformIO installed; ESP32-S3 toolchain builds without a board
 - [ ] Step 1: measure the serial link's round-trip latency (UART port vs native USB)
-- [ ] Step 2: framed serial protocol with CRC, `--link udp|serial` in the plant,
+- [x] Step 2: framed serial protocol with CRC, `--link udp|serial` in the plant,
       a fake board (Python) to test it end to end before the hardware arrives
+  - [x] 2a: CRC-16/CCITT and COBS encode/decode (Ben, `io/framing.py`)
+  - [x] 2b: link layer (`io/link.py`, `io/serial_link.py`), float32 wire format
+  - [x] 2c: `scripts/fake_board.py`, plant `--link serial`, params forwarded to the
+        board, `pytest scenarios --link fake` (7 passed)
 - [ ] Step 3: controller in C++ on the ESP32 (PI + anti-windup + plausibility check)
 - [ ] Step 4: scenarios on hardware; compare SIL vs PIL
 - [ ] Optional: CAN as a second link (ESP32 TWAI + CANable, python-can)
