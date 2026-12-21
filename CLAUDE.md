@@ -101,6 +101,10 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
 - Replot runs: `python scripts/plot_run.py`
 - Scenario suite (real time, ~35 s, not in CI): `pytest scenarios` (`-v -s` shows logs/timing).
   `pytest scenarios --link fake` runs it through the fake board over serial framing.
+- Firmware unit tests on the PC: `pio test -e native` in `firmware/pil_controller`
+  (needs MSYS2 gcc on PATH; use a Command Prompt terminal, not WSL).
+- Serial latency (step 1): upload `firmware/serial_echo`, then
+  `python scripts/measure_serial_latency.py --port COM5` (`--list` finds the port).
 - Serial path by hand: `python scripts/fake_board.py`, then
   `python scripts/sil_plant.py --link serial --serial-port socket://localhost:5020 --no-plot`
   (real board later: `--serial-port COM5`).
@@ -124,6 +128,7 @@ Now: Milestone 4 (PIL). ESP32-S3-DevKitC-1 on order (old WROOM left at school);
 PlatformIO toolchain builds. Link is USB serial; CAN parts (CANable, SN65HVD230)
 ordered for later. Step 2 done: framing (Ben's CRC-16/COBS), link layer,
 `--link serial`, fake board; all 7 scenarios pass over UDP and over the fake board.
-Next: step 3, the controller in C++ on the ESP32 (firmware skeleton by Claude,
-control law, plausibility check and framing ported by Ben); step 1 (latency) when
-the board arrives.
+Step 3 code done: Ben ported framing, PI and plausibility to C++ (22/22 PC tests,
+CI runs them); built for the PC against the real plant, the firmware passes all 7
+scenarios. Waiting for the board: then step 1 (latency, `firmware/serial_echo` +
+`scripts/measure_serial_latency.py`), upload, step 4 (scenarios on hardware).

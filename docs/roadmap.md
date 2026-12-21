@@ -43,6 +43,8 @@ All three exercises are done; every scenario is enforced (7 passed, no xfails).
 Board: ESP32-S3-DevKitC-1 (ordered), link: USB serial; CAN (CANable + SN65HVD230) later.
 - [x] PlatformIO installed; ESP32-S3 toolchain builds without a board
 - [ ] Step 1: measure the serial link's round-trip latency (UART port vs native USB)
+  - [x] Ready: `firmware/serial_echo` (3 envs) + `scripts/measure_serial_latency.py`
+  - [ ] Measure on the board: UART low-latency vs UART default vs native USB
 - [x] Step 2: framed serial protocol with CRC, `--link udp|serial` in the plant,
       a fake board (Python) to test it end to end before the hardware arrives
   - [x] 2a: CRC-16/CCITT and COBS encode/decode (Ben, `io/framing.py`)
@@ -52,9 +54,11 @@ Board: ESP32-S3-DevKitC-1 (ordered), link: USB serial; CAN (CANable + SN65HVD230
 - [ ] Step 3: controller in C++ on the ESP32 (PI + anti-windup + plausibility check)
   - [x] Firmware skeleton (`firmware/pil_controller`): serial loop, protocol, frame
         reader, LED, session reset, PC unit tests (Claude)
-  - [ ] Port CRC-16 and COBS to C++ (`lib/hil/framing.cpp`, Ben)
-  - [ ] Port PI controller and plausibility check (`lib/hil/controller.cpp`, Ben)
-  - [ ] Control step in `src/main.cpp` (Ben); firmware builds clean
+  - [x] Port CRC-16 and COBS to C++ (`lib/hil/framing.cpp`, Ben)
+  - [x] Port PI controller and plausibility check (`lib/hil/controller.cpp`, Ben)
+  - [x] Control step in `src/main.cpp` (Ben); firmware builds clean
+  - [x] 22/22 C++ unit tests on the PC; CI runs them on every push
+  - [ ] Upload to the board and run the rig with `--serial-port COMx`
 - [ ] Step 4: scenarios on hardware; compare SIL vs PIL
 - [ ] Optional: CAN as a second link (ESP32 TWAI + CANable, python-can)
 

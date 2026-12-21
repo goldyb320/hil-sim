@@ -267,6 +267,46 @@ pulling, rerun `pip install -e ".[dev,ui]"` once.
 
 ---
 
+## 7c. Firmware (ESP32-S3, PlatformIO)
+
+Two PlatformIO projects live in `firmware/`. Open one with **File → Add Folder to
+Workspace…**; PlatformIO lists it in its sidebar.
+- `firmware/pil_controller`: the controller that runs on the board.
+- `firmware/serial_echo`: echoes bytes back, for measuring latency (step 1).
+
+**Terminal:** use **Command Prompt** for PlatformIO's terminal too (Ctrl+Shift+P →
+*Terminal: Select Default Profile* → Command Prompt). A WSL terminal can't run
+`pio` or activate the venv.
+
+**Build** (no board needed): sidebar → `esp32-s3-devkitc-1` → Build.
+
+**Unit tests on the PC:** needs gcc. Once: install MSYS2 (`winget install
+MSYS2.MSYS2`), open *MSYS2 UCRT64*, run `pacman -Syu` (again if it restarts), then
+`pacman -S --needed mingw-w64-ucrt-x86_64-gcc`, add `C:\msys64\ucrt64\bin` to your
+user PATH and restart VS Code. Then, in `firmware\pil_controller`:
+```bat
+pio test -e native                    :: all 22
+pio test -e native -f test_controller :: one suite
+```
+GitHub CI runs the same tests on every push.
+
+**When the board arrives:**
+1. Plug the **UART** port in with a data cable; find it with
+   `python scripts\measure_serial_latency.py --list` (or Device Manager → Ports).
+2. Step 1, latency: open `firmware/serial_echo`, Upload (env `esp32-s3-uart`), then
+   `python scripts\measure_serial_latency.py --port COM5`. Repeat with env
+   `esp32-s3-uart-default` (driver defaults) and `esp32-s3-native-usb` (plug the
+   **USB** port in instead; it shows up as a different COM port).
+3. Upload `firmware/pil_controller` and run the rig:
+   `python scripts\sil_plant.py --link serial --serial-port COM5 --t-end 5`.
+   LED: blue waiting, green running, red sensor fault latched.
+
+**If upload fails** ("Failed to connect", "No serial data received"): hold **BOOT**,
+tap **RST**, release BOOT, then Upload again. Close anything else using the COM port
+first (a plant, the latency script, a serial monitor): only one program can open it.
+
+---
+
 ## 8. Offline and timing tools
 
 Single-process tools from Milestones 1–2 (no dashboard):

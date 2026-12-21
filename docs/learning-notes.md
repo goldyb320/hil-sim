@@ -22,6 +22,7 @@ forgotten, and for interview prep. Newest milestone at the bottom.
    - [8h. Fixing the controller: bumpless Ki and bus-aware anti-windup](#8h-fixing-the-controller-bumpless-ki-and-bus-aware-anti-windup)
    - [8i. Catching a lying sensor: the voltage residual](#8i-catching-a-lying-sensor-the-voltage-residual)
    - [8j. PIL step 2: framing, the link layer, and a fake board](#8j-pil-step-2-framing-the-link-layer-and-a-fake-board)
+   - [8k. PIL step 3: porting the controller and framing to C++](#8k-pil-step-3-porting-the-controller-and-framing-to-c)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -1043,6 +1044,57 @@ the same controller code. When the board arrives it's replaced by a COM port.
 
 ---
 
+## 8k. PIL step 3: porting the controller and framing to C++
+
+The firmware (`firmware/pil_controller`) is split so most of it runs on the PC:
+`lib/hil/` (framing, protocol, controller) is plain C++ with no Arduino code and
+has 22 Unity unit tests (`pio test -e native`), using the same numbers as the
+Python tests plus one frame compared byte-for-byte with the Python output.
+`src/main.cpp` is the thin Arduino layer: read Serial, feed the frame reader,
+answer each SENSOR with a COMMAND, LED status, and a session reset after 500 ms
+without data (the board stays powered between runs, so its integrator and fault
+latch must not carry over).
+
+**Result before any hardware:** built for the PC (a stand-in for Arduino's Serial
+over a TCP socket) and run against the real Python plant, my C++ firmware passed
+**all 7 scenarios** (`pytest scenarios --link fake` with the C++ build in place of
+`fake_board.py`); 2999/3000 frames good, final speed 499.9996 rad/s.
+
+**MCU rules this code follows:** `float` not `double` (S3 FPU is single
+precision), no heap after `setup()`, fixed preallocated buffers, and no
+`Serial.print`: Serial is the link to the plant, so text would arrive as garbage
+frames (status goes on the RGB LED instead).
+
+### Bugs I made in the port (and what caught them)
+- **De Morgan:** Python `not (high or low)` became `!high || !low`. Since both can't
+  be true at once, that's always true: anti-windup silently off. Correct:
+  `!(high || low)` or `!high && !low`. Caught by the anti-windup unit test.
+- **Output index tied to input index** (`out[i+1]`) in COBS encode. Works until a
+  254-byte run, where an *extra* code byte shifts every later output byte; the
+  0xFF branch then overwrote a data byte. Fix: a separate write index `n` that only
+  moves forward. Caught by the 254-run round-trip test.
+- **No capacity checks** (`out_cap` unused, and the compiler said so with an
+  unused-parameter warning). Python's bytearray grew; a C array is just
+  overwritten past its end. Rule: check room before every write.
+- **The Python off-by-one came back** (`read_index + code > len + 1`). In C++ it
+  reads `in[len]`, one past the array: a buffer over-read, the classic
+  packet-parser security bug. Caught by the "exactly one byte short" test.
+- **Decode forgot to restore zeros** between blocks; most decode vectors failed.
+- **Tests that pass against empty stubs:** before the port, 3 of 9 framing tests
+  passed because stubs returned `0xFFFF`/`false`/`0`, which happen to be right for
+  "reject bad input" cases. A passing test proves nothing until you've seen it
+  fail; pair every "rejects" test with "accepts" tests.
+
+### Step 1 is ready for the board
+`firmware/serial_echo` echoes bytes; `scripts/measure_serial_latency.py` pings it
+(25-byte messages, one framed SENSOR) and reports RTT median/p90/p99/max. Three
+envs to compare: UART with low-latency driver settings (`setRxFIFOFull(1)`,
+`setRxTimeout(1)`; the default waits for 120 bytes or ~10 idle byte-times), UART
+with defaults, and the S3's native USB. Time on the wire alone for 25 bytes there
+and back at 921600 baud: 0.54 ms. Numbers go here once measured.
+
+---
+
 ## 9. Debugging lessons
 
 - **Check the simulator before blaming the device.** Euler instability and the
@@ -1267,6 +1319,13 @@ The remainder of dividing the message (as a binary polynomial) by a standard
 generator, computed with shifts and XOR. Unlike a byte sum it depends on bit
 position, so it catches swapped bytes, all single-bit errors and bursts up to its
 width. Ethernet uses CRC-32, CAN has a CRC-15 in every frame (done in hardware).
+
+**How do you unit-test firmware without hardware?**
+Keep the logic (protocol, filters, control law) in plain C/C++ with no hardware
+calls, behind a thin layer that touches the peripherals. Then compile the logic
+for the PC and test it there (Unity, GoogleTest), in CI. Here 22 tests run on
+every push, and the same code even ran the whole scenario suite against the
+simulated plant before the board existed.
 
 **What is a fake/emulated DUT and why build one?**
 A software stand-in that speaks the device's exact protocol. It lets the test

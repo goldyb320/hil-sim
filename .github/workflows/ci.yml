@@ -11,3 +11,15 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: pytest
+
+  firmware-tests:
+    # The firmware's lib/hil (framing, protocol, controller) built and unit-tested
+    # on the runner's gcc. Building for the ESP32 itself isn't checked here.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install platformio
+      - run: pio test -e native -d firmware/pil_controller

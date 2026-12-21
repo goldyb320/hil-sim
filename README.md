@@ -37,6 +37,10 @@ Milestone 4 (PIL, controller on a real microcontroller). See `docs/roadmap.md`.
   link (CRC-16 + COBS, `src/hil_sim/io/serial_link.py`) instead of UDP
   (`--link serial`). `scripts/fake_board.py` stands in for the microcontroller, so
   the whole serial path (and every scenario) runs before the hardware arrives.
+- **Controller firmware (PIL):** `firmware/pil_controller` runs the same controller,
+  plausibility check and framing in C++ on an ESP32-S3 (PlatformIO). Its logic is
+  unit-tested on the PC and in CI (`pio test -e native`). `firmware/serial_echo` and
+  `scripts/measure_serial_latency.py` measure the USB-serial round trip.
 - **Scripted scenarios:** `pytest scenarios` runs the real rig through timelines (setpoint
   steps, load steps, faults) and checks the recorded results against requirements, like
   a HIL test bench. Known controller gaps are tracked as expected failures.

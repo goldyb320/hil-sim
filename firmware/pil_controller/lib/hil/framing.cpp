@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+//PORTING OVER PYTHON FUNCTIONS FROM src/hil_sim/io/framing.py
+
 namespace hil {
 
 uint16_t crc16_ccitt(const uint8_t* data, size_t len) {

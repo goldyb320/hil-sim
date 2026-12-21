@@ -51,7 +51,6 @@ void SensorPlausibility::reset() {
 
   bad_ticks = 0;
   faulted = false;
-  printf("Speed sensor implausible, output disabled until reset\n");
 
 }
 
