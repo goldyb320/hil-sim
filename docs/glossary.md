@@ -18,3 +18,19 @@
 - **FMI / FMU**: Standard for packaging simulation models / one packaged model.
 - **Fault injection**: Deliberately simulating failures to test the controller's response.
 - **Zero-order hold**: Holding an input constant across a timestep.
+- **Link layer**: The code that carries messages between plant and controller (UDP, serial, CAN), swappable behind one interface.
+- **Framing**: Marking where each message starts and ends in a byte stream.
+- **COBS**: Consistent Overhead Byte Stuffing. Removes all 0x00 bytes so 0x00 can end a frame; self-synchronizing.
+- **CRC**: Cyclic redundancy check. Remainder of dividing the message by a standard polynomial; detects corruption.
+- **Emulated / fake DUT**: Software that speaks the device's exact protocol, for testing the rig before hardware exists.
+- **RTT**: Round-trip time: send to reply received.
+- **Median / p90 / p99**: The values 50% / 90% / 99% of measurements fall under. p99 describes the tail.
+- **USB-to-UART bridge**: A chip (CH343, CP2102) that appears to the PC as a serial port and drives a UART.
+- **Native USB / USB CDC**: The MCU's own USB peripheral presenting itself as a serial port, no bridge chip.
+- **RX FIFO threshold / RX timeout**: When a UART hands received bytes to software: after N bytes, or after the line is idle for a time.
+- **VID:PID**: USB vendor and product IDs; identify what's plugged in (303A Espressif, 1A86 WCH, 10C4 Silicon Labs).
+- **Pipelining**: Overlapping stages (here: receiving and replying) so the total is less than their sum.
+- **Blocking vs non-blocking I/O**: Whether a call waits until the operation completes, or hands it off and returns at once.
+- **Budget / headroom**: The fraction of each tick the work uses / the spare time left to absorb spikes.
+- **Saturation**: The controller asking for more than the actuator can give (here, more than the supply voltage).
+- **USB Serial/JTAG**: The ESP32-S3's built-in USB peripheral that appears as a serial port (and a debug port).

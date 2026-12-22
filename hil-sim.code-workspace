@@ -2,6 +2,9 @@
 	"folders": [
 		{
 			"path": "."
+		},
+		{
+			"path": "firmware/serial_echo"
 		}
 	],
 	"settings": {}

@@ -39,27 +39,32 @@ the scenario XPASSes and pytest flags it: remove the xfail mark.
 
 All three exercises are done; every scenario is enforced (7 passed, no xfails).
 
-## Milestone 4: PIL (in progress)
+## Milestone 4: PIL (done; CAN optional)
 Board: ESP32-S3-DevKitC-1 (ordered), link: USB serial; CAN (CANable + SN65HVD230) later.
 - [x] PlatformIO installed; ESP32-S3 toolchain builds without a board
-- [ ] Step 1: measure the serial link's round-trip latency (UART port vs native USB)
+- [x] Step 1: measure the serial link's round-trip latency (UART port vs native USB)
   - [x] Ready: `firmware/serial_echo` (3 envs) + `scripts/measure_serial_latency.py`
-  - [ ] Measure on the board: UART low-latency vs UART default vs native USB
+  - [x] UART tuned: median 0.583 ms, p99 0.718 ms; UART defaults: 0.766 / 0.975 ms
+  - [x] Native USB: median 0.300 ms, p99 0.528 ms (UART stays the main link)
 - [x] Step 2: framed serial protocol with CRC, `--link udp|serial` in the plant,
       a fake board (Python) to test it end to end before the hardware arrives
   - [x] 2a: CRC-16/CCITT and COBS encode/decode (Ben, `io/framing.py`)
   - [x] 2b: link layer (`io/link.py`, `io/serial_link.py`), float32 wire format
   - [x] 2c: `scripts/fake_board.py`, plant `--link serial`, params forwarded to the
         board, `pytest scenarios --link fake` (7 passed)
-- [ ] Step 3: controller in C++ on the ESP32 (PI + anti-windup + plausibility check)
+- [x] Step 3: controller in C++ on the ESP32 (PI + anti-windup + plausibility check)
   - [x] Firmware skeleton (`firmware/pil_controller`): serial loop, protocol, frame
         reader, LED, session reset, PC unit tests (Claude)
   - [x] Port CRC-16 and COBS to C++ (`lib/hil/framing.cpp`, Ben)
   - [x] Port PI controller and plausibility check (`lib/hil/controller.cpp`, Ben)
   - [x] Control step in `src/main.cpp` (Ben); firmware builds clean
   - [x] 22/22 C++ unit tests on the PC; CI runs them on every push
-  - [ ] Upload to the board and run the rig with `--serial-port COMx`
-- [ ] Step 4: scenarios on hardware; compare SIL vs PIL
+  - [x] Upload to the board and run the rig with `--serial-port COM4`
+- [x] Step 4: scenarios on hardware; compare SIL vs PIL
+  - [x] Scenario rig `--link serial --serial-port COMx` (tested with the firmware built for the PC)
+  - [x] 7 scenarios pass on the board; SIL vs PIL table in the learning notes
+  - [x] Rig fixes found on hardware: non-blocking serial writes; plant substep 100 µs
+  - [ ] Open: why ~30% of commands arrive at age 2 (timestamp reply arrival)
 - [ ] Optional: CAN as a second link (ESP32 TWAI + CANable, python-can)
 
 ## Milestone 5: HIL

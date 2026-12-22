@@ -23,6 +23,7 @@ forgotten, and for interview prep. Newest milestone at the bottom.
    - [8i. Catching a lying sensor: the voltage residual](#8i-catching-a-lying-sensor-the-voltage-residual)
    - [8j. PIL step 2: framing, the link layer, and a fake board](#8j-pil-step-2-framing-the-link-layer-and-a-fake-board)
    - [8k. PIL step 3: porting the controller and framing to C++](#8k-pil-step-3-porting-the-controller-and-framing-to-c)
+   - [8l. PIL on the board: bring-up and measured serial latency](#8l-pil-on-the-board-bring-up-and-measured-serial-latency)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -1084,6 +1085,20 @@ frames (status goes on the RGB LED instead).
   passed because stubs returned `0xFFFF`/`false`/`0`, which happen to be right for
   "reject bad input" cases. A passing test proves nothing until you've seen it
   fail; pair every "rejects" test with "accepts" tests.
+- **`printf` on the data link:** I added `printf("Speed sensor implausible...")` in
+  `SensorPlausibility::reset()`. Two problems: it was in the function that *clears*
+  the fault (and `reset()` also runs at every new session), and on the ESP32
+  `printf` goes to UART0, the same wire the plant listens on, so every session
+  would have injected text into the protocol stream. The PC build didn't show it
+  (there `printf` goes to the terminal), which is exactly why firmware also gets
+  tested on the board. Faults are reported in-band instead: COMMAND's status
+  byte plus the red LED.
+
+**Toolchain notes (Windows):** PlatformIO builds for the ESP32 with no board
+attached. PC unit tests (`env:native`) need a host compiler: MSYS2 →
+`pacman -S mingw-w64-ucrt-x86_64-gcc`, `C:\msys64\ucrt64\bin` on the user PATH,
+then a full VS Code restart. Result: 13/13 controller tests, then 22/22 with
+framing; CI runs them on every push (`firmware-tests` job).
 
 ### Step 1 is ready for the board
 `firmware/serial_echo` echoes bytes; `scripts/measure_serial_latency.py` pings it
@@ -1091,7 +1106,166 @@ frames (status goes on the RGB LED instead).
 envs to compare: UART with low-latency driver settings (`setRxFIFOFull(1)`,
 `setRxTimeout(1)`; the default waits for 120 bytes or ~10 idle byte-times), UART
 with defaults, and the S3's native USB. Time on the wire alone for 25 bytes there
-and back at 921600 baud: 0.54 ms. Numbers go here once measured.
+and back at 921600 baud: 0.54 ms. Measured results: section 8l.
+
+---
+
+## 8l. PIL on the board: bring-up and measured serial latency
+
+**Board:** ESP32-S3-DevKitC-1 clone, **N16R8** (16 MB flash, 8 MB octal PSRAM).
+No soldering or wiring is needed for PIL: power and data both come over USB, and
+the header pins only matter in Milestone 5. The `esp32-s3-devkitc-1` PlatformIO
+board config runs unchanged on the N16R8 (it just uses 8 of the 16 MB of flash).
+
+**Two USB-C ports, told apart by their USB IDs** (`measure_serial_latency.py --list`):
+| Port label | Shows up as | VID:PID | What it is |
+|---|---|---|---|
+| UART / COM | `USB-Enhanced-SERIAL CH343` (COM4) | `1A86:55D3` (WCH) | USB-to-UART bridge chip, then a 921600-baud UART into the ESP32 |
+| USB | `USB Serial Device` (COM5) | `303A:1001` (Espressif) | the ESP32-S3's own USB Serial/JTAG peripheral, no bridge chip |
+
+VID `303A` is Espressif, `1A86` is WCH (maker of the CH340/CH343), `10C4` would be
+Silicon Labs (CP210x). Windows 11 had the CH343 driver already. Out of the box the
+native port showed as `303A:4001` (COM3): the factory demo firmware's own USB stack,
+which also drove the color-cycling RGB LED. After the first upload that firmware is
+gone, the LED stays dark until `pil_controller` lights it, and the port enumerates
+as the chip's built-in USB Serial/JTAG (`303A:1001`, COM5). The small red LED is power.
+
+### Step 1 results: round-trip latency (25-byte ping, 2000 pings each)
+| Echo firmware | min | **median** | p90 | **p99** | max | > 1 ms | lost/garbled |
+|---|---|---|---|---|---|---|---|
+| UART, tuned (`setRxFIFOFull(1)`, `setRxTimeout(1)`) | 0.535 | **0.583** | 0.633 | **0.718** | 1.305 | 1 of 2000 | 0 |
+| UART, driver defaults | 0.698 | **0.766** | 0.817 | **0.975** | 2.247 | ~15 of 2000 | 0 |
+| **Native USB (COM5)** | **0.212** | **0.300** | **0.380** | **0.528** | 2.495 | 2 of 2000 | 0 |
+
+![UART, tuned settings](images/serial-rtt-uart-tuned.png)
+![UART, driver defaults](images/serial-rtt-uart-default.png)
+![Native USB](images/serial-rtt-native-usb.png)
+
+**What the numbers say:**
+- **Moving the controller to the chip costs no extra control delay.** With the
+  tuned UART, 99% of replies come back in under 0.72 ms, inside the 1 ms tick,
+  so the plant applies them at the next tick: the same command age as SIL over
+  UDP.
+- **Faster than the wire?** The bytes alone need 0.543 ms there and back (25 bytes
+  × 10 bits × 2 at 921600 baud), yet the tuned minimum was **0.535 ms**. With
+  `setRxFIFOFull(1)` the board starts echoing the first byte while the last ones
+  are still arriving: sending and receiving **overlap** (pipelining), so the real
+  floor is about one direction (0.27 ms) plus USB, CH343 and driver overhead
+  (~0.3 ms).
+- **What the defaults cost:** by default the UART driver hands bytes to the
+  program only when its hardware FIFO fills (120 bytes) or the line has been idle
+  for a timeout. A 25-byte message never fills it, so every message waits for the
+  idle timeout, and no overlap is possible. Cost: **+0.18 ms median (+31%)**.
+- **The tail is what bites.** Both medians are fine; the difference is p99:
+  0.72 → 0.98 ms, right at the 1 ms tick, so ~1% of commands would arrive a tick
+  late instead of 1 in 2000. Two lines of configuration bought that back. The
+  defaults are a sensible throughput/CPU tradeoff (fewer interrupts) that's wrong
+  for small, latency-critical messages.
+- **Native USB is about twice as fast** (median 0.30 ms, p99 0.53 ms): it skips
+  the CH343 bridge *and* the 921600-baud wire, moving data at USB full speed
+  (12 Mbit/s, ~13x the UART). The "wire time" line and the 921600 in the plot
+  title don't apply to it.
+- **The rare spikes** (1.3, 2.2, 2.5 ms) are about the same on all three links,
+  so they come from Windows scheduling the measuring script late, not from the
+  board or the link. Faster hardware doesn't fix a non-real-time OS; that's why
+  real HIL rigs run on a real-time OS.
+- **Choice: UART (COM4) stays the main PIL link.** Both fit the tick; UART is what
+  real ECUs use (UART/CAN wires, not USB), and native USB re-enumerates when the
+  chip resets, so the port can vanish mid-run.
+
+### First closed-loop run on the board
+`pil_controller` uploaded to COM4; the plant ran with `--link serial --serial-port
+COM4` and the dashboard open. The controller on the chip held 500 rad/s, followed
+dashboard setpoint changes (forwarded by the plant), and the link was clean:
+30,000 frames received, 0 dropped or corrupt.
+
+![First PIL run on the ESP32-S3](images/pil-dashboard-first-run.png)
+
+**"Why won't it go past ~990 rad/s, even with more Ki?"** Physics, not the
+controller: the output saturates at the 12 V supply, and at full voltage
+`ω_max = (V − R·i) / Ke`. With the default 0.02 N·m load (i = 2 A):
+(12 − 1 × 2) / 0.0101 ≈ **990 rad/s**, exactly the dashboard's max of 990.1.
+Unloaded it would be ~1188. More Ki can't add voltage that isn't there; the
+anti-windup correctly freezes the integrator, so when the setpoint dropped from
+~1100 to 800 after 10 s of saturation, speed landed on 800 with no overshoot
+(the brief −8 A is the motor braking). That's anti-windup verified on hardware.
+
+### The plant couldn't keep real time: finding where 1 ms goes
+The first board run printed `compute: median 1464 us` and `overruns: 30000 /
+30000`: every tick took ~1.5 ms against a 1 ms budget, so the plant simulated
+30 s in ~43 s of wall time. Results stayed correct (the plant waits for each
+answer; command age 1) but the rig wasn't real-time. One change at a time:
+
+| Plant run (30 s unless noted) | compute median | p99 | behind real time (max) | overruns | cmd age > 1 |
+|---|---|---|---|---|---|
+| Serial, blocking write, dashboard open | 1464 µs | 2012 µs | 13.1 s | 100% | 1.6% |
+| Serial, **non-blocking write**, dashboard open | 1065 µs | 1743 µs | 3.35 s | 100% | 40% |
+| Serial, non-blocking, **no dashboard** | 864 µs | 2192 µs | 0.84 s | 98% | 53% |
+| **SIL over UDP**, no dashboard (10 s baseline) | 937 µs | 1952 µs | 0.12 s | 92% | 0.2% |
+| Serial, no dashboard, **10 substeps (100 µs)** (10 s) | **635 µs** | 1566 µs | 0.08 s (median 0.4 µs) | **12.5%** | 29% |
+
+What each step showed:
+1. **Blocking serial writes cost ~0.4 ms per tick.** On Windows, pyserial's
+   `write()` waits until the whole USB transfer has *completed* (it waits on the
+   overlapped operation). Fix: `write_timeout=0` for real ports, so the write hands
+   the bytes to the driver and returns (`io/serial_link.py`). Over UDP this never
+   showed because a UDP send is near-instant.
+2. **Why command age got *worse* after a faster write:** the blocking write had
+   been accidentally giving the board time to answer. Once writes returned
+   instantly, a plant running late started the next tick immediately and polled
+   ~0.1 ms after sending, before the 0.58 ms round trip could finish. Age 2 was a
+   symptom of the overruns, not of the link: an on-time plant sleeps until the
+   next deadline and the reply arrives during the sleep.
+3. **The dashboard costs ~200 µs per tick** just by competing for the CPU
+   (rendering in another process on the same laptop).
+4. **The serial link is essentially free:** SIL over UDP needed 937 µs, serial
+   864 µs (noise). The budget was being eaten by the Python plant itself; this
+   laptop was already at its limit in SIL (the 37–55% overrun warnings in every
+   scenario run). For comparison, the earlier measurement in section 8a was
+   308 µs median for the same plant on another machine: a laptop on Windows is
+   2–3x slower here.
+5. **Halving the substeps** (20 × 50 µs → 10 × 100 µs RK4 per tick) brought compute
+   to 635 µs and the plant back to real time most of the time. Accuracy check
+   (offline, same plant and integrator, 3 s with voltage and load steps): the
+   largest difference between the two was **0.00002 rad/s and 0.00005 A**. RK4 at
+   dt/τ = 0.1 ms / 0.5 ms = 0.2 is still very accurate; 50 µs was caution, not
+   need. **Decision: `--plant-dt` default is now 100e-6.**
+
+Rule of thumb confirmed: a real-time loop needs headroom, roughly **≤ 50% median
+budget**. At 86% the median fit but every Windows spike (p99 2.2 ms, max 51 ms)
+put the plant behind, and with only 0.14 ms of slack per tick it never caught up.
+Same lesson as the latency table: the tail decides.
+
+![PIL run after the non-blocking write fix](images/pil-dashboard-nonblocking.png)
+
+**Open question:** with the plant on time, 29% of ticks still used a command one
+tick old, though the sensor goes out at the start of each tick (checked) and the
+round trip (0.58 ms) should fit in the remaining time. Something in the Windows /
+CH343 receive path, or the spikes, delays some replies past the tick boundary.
+Harmless (median age 1, max 3, watchdog never tripped). To find out: timestamp
+each reply's arrival in the plant log. Worth doing before HIL.
+
+### Step 4 result: the scenarios on the real board
+`pytest scenarios -v -s --link serial --serial-port COM4`: **7 passed** (40.9 s).
+The C++ controller on the ESP32-S3 meets every requirement the Python one did:
+step response, load rejection, watchdog on link cut, noise vs Kp, bumpless Ki,
+anti-windup after supply sag, frozen-sensor detection with latched safe state.
+**PIL milestone complete.**
+
+| | SIL (Python controller, UDP) | PIL (C++ on ESP32-S3, USB serial) |
+|---|---|---|
+| Scenarios | 7 passed | **7 passed** |
+| Controller numbers | float64 | float32 (no effect on any verdict) |
+| Link round trip | microseconds (same laptop) | 0.58 ms median, 0.72 ms p99 (UART) |
+| Command age | 1 tick (0.2% at 2) | 1 tick median, ~30% at 2 (see open question) |
+| Overrun warnings | 37–55% (50 µs substeps) | 9–24% (100 µs substeps) |
+| Link errors | n/a | 0 bad frames |
+
+What PIL proved that SIL couldn't: the real compiler, float32 math, the real
+UART driver settings and the real USB path all work, and the controller's timing
+on the chip (microseconds) is negligible next to the link. What it found: two
+rig-side problems (blocking writes, plant compute headroom), none in the
+controller. That's typical: moving down the ladder mostly tests the rig.
 
 ---
 
@@ -1141,6 +1315,29 @@ and back at 921600 baud: 0.54 ms. Numbers go here once measured.
   `import pytest` in `scenarios/test_scenarios.py` was unused; `ruff check .`
   in CI failed even though every test passed. Run `ruff check . --fix` and
   `ruff format .` before committing.
+- **Measure one change at a time.** The plant's overruns had three causes stacked
+  (blocking writes, the dashboard, plant compute). Changing one thing per run,
+  plus a SIL baseline to subtract the link out, found each one's cost
+  (0.4 ms, 0.2 ms, and the rest).
+- **A fix can make a symptom look worse:** non-blocking writes cut compute by
+  0.4 ms but command age 2 went from 1.6% to 40%, because the old blocking write
+  had been hiding the plant's lack of slack. Look at why a metric moved before
+  calling a fix a regression.
+- **Run commands from the right folder:** `pio ...` inside the firmware project,
+  `python scripts\...` from the repo root (`can't open file ...firmware\serial_echo\scripts\...`).
+- **Which COM port is which?** Two ports appeared for one board. The USB IDs say
+  which is which: `303A` (Espressif) is the S3's native USB, `1A86` (WCH CH343) is
+  the UART bridge. Use `measure_serial_latency.py --list`; it prints them.
+- **PlatformIO can't see a newly added project:** in a multi-folder workspace,
+  PROJECT TASKS doesn't always refresh. Click its refresh icon or run
+  *Developer: Reload Window*, or skip the GUI:
+  `pio run -e <env> -t upload --upload-port COM4` from the project folder.
+- **PlatformIO terminal opened in WSL** (`ben@BensASUS:/mnt/c/...$`, and the venv
+  activation failed with `c:Usersbmg32...: command not found`): VS Code's default
+  terminal profile was WSL. Fix once: *Terminal: Select Default Profile* →
+  Command Prompt.
+- **New PATH entry "not recognized":** a terminal (and VS Code) keeps the PATH it
+  started with. After adding MSYS2's `ucrt64\bin`, quit VS Code completely.
 - **`OSError: [WinError 10048] Only one usage of each socket address`:** the
   port is already taken, usually by an old copy of the controller still
   waiting. Stop it with Ctrl+C, or find it with `netstat -ano | findstr :5006`
@@ -1332,6 +1529,74 @@ A software stand-in that speaks the device's exact protocol. It lets the test
 infrastructure (framing, link handling, scenarios) be developed and debugged
 before hardware exists, isolates rig bugs from firmware bugs, and can inject link
 faults (corrupted bytes) on demand.
+
+**How do you measure link latency in a PIL/HIL rig, and what do you report?**
+Ping-pong a message the size of the real traffic through firmware that echoes
+it, timing each round trip with a high-resolution clock, thousands of times.
+Report the distribution, not an average: median for the typical case, p99 and
+max for the tail, plus lost/corrupt counts, and compare with the control period
+(here 0.58 ms median, 0.72 ms p99 against a 1 ms tick). Also compute the
+theoretical wire time as a sanity check.
+
+**Your measured round trip is shorter than the time the bytes need on the wire. How?**
+Pipelining: with a receive threshold of one byte, the device starts sending its
+reply while the rest of the message is still arriving, so the two directions
+overlap. Measured 0.535 ms against 0.543 ms of serialization.
+
+**What does a UART's receive FIFO threshold and RX timeout trade off?**
+Interrupts per byte versus latency. The ESP32 default (interrupt at 120 bytes or
+after an idle timeout) keeps CPU load low for bulk data but makes a short
+message wait for the timeout. For small control messages set the threshold to 1
+byte: here that cut the median round trip by 0.18 ms and p99 from 0.98 to
+0.72 ms.
+
+**Why look at p99 instead of the average for a control loop?**
+A loop fails on its worst cycles, not its typical one. Both UART configurations
+had a median well under the 1 ms tick; only p99 showed one of them at the edge
+(0.98 ms), i.e. about 1% of commands a tick late.
+
+**How do you debug firmware when the serial port is also the data link?**
+Not with prints: text on the link corrupts the protocol (I hit this with a
+`printf`). Report state in-band (a status byte or a diagnostics message type),
+use an LED, a second UART or a debug probe, and test the logic on the PC where
+printing is harmless.
+
+**USB-to-UART bridge vs native USB on a microcontroller?**
+A bridge chip (CH343, CP2102) turns USB into a UART at a fixed baud rate: simple,
+needs a driver, and adds the bridge plus the baud-rate wire time. Native USB
+(USB CDC) skips both and moves data at USB speed, but timing then depends on the
+host's USB polling and the MCU's USB stack. Measure both; numbers in 8l.
+
+**Your HIL plant misses its 1 ms deadline. How do you find out why?**
+Change one thing per run and compare the same metrics (median and p99 compute,
+overruns). Measure a baseline without the suspect component (here SIL over UDP
+vs serial showed the link was free), remove load (the dashboard cost ~0.2 ms),
+check blocking I/O (a Windows serial write waited for USB completion, ~0.4 ms),
+then reduce the work itself (half the integration substeps, checked for
+accuracy, 635 µs). Aim for about 50% median budget so spikes are absorbed.
+
+**Why did making the serial write non-blocking make command age worse?**
+The blocking write had been padding each tick, giving the reply time to arrive.
+With the plant running late there was no sleep before the next tick, so it
+polled before the 0.58 ms round trip finished. The real problem was missing
+slack in the tick; once the plant kept real time, the slack came back.
+
+**How do you choose an integration step for a real-time plant?**
+Small enough for stability and accuracy relative to the fastest time constant,
+large enough to fit the compute budget with margin. RK4 at 100 µs against a
+0.5 ms electrical time constant matched 50 µs to 0.00002 rad/s and fit the tick
+on a laptop; 50 µs didn't. Check by comparing runs, not by assuming smaller is better.
+
+**Your controller saturates and can't reach the setpoint. Is that a controller bug?**
+Usually physics: at full supply voltage a DC motor tops out at
+ω = (V − R·i)/Ke (here ≈ 990 rad/s at 12 V with a 2 A load). No gain can exceed
+the actuator limit. The controller's job then is not to wind up, so it recovers
+cleanly when the setpoint comes back in range.
+
+**What did moving from SIL to PIL actually find?**
+No controller bugs; the C++ port passed all 7 scenarios. It found rig problems:
+blocking USB writes and a plant with no compute headroom. Each step down the
+X-in-the-loop ladder tests the test setup as much as the device.
 
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.

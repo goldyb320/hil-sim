@@ -13,15 +13,23 @@ OVERRUN_WARN_FRAC = 0.05
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--link",
-        choices=["udp", "fake"],
+        choices=["udp", "fake", "serial"],
         default="udp",
-        help="controller link: udp (sil_controller.py) or fake (fake_board.py over serial framing)",
+        help="controller link: udp (sil_controller.py), fake (fake_board.py over serial "
+        "framing) or serial (a real board on --serial-port)",
+    )
+    parser.addoption(
+        "--serial-port", default="", help="board's serial port for --link serial, e.g. COM5"
     )
 
 
 @pytest.fixture
 def rig(request: pytest.FixtureRequest):
-    r = Rig(request.node.name, link=request.config.getoption("--link"))
+    r = Rig(
+        request.node.name,
+        link=request.config.getoption("--link"),
+        serial_port=request.config.getoption("--serial-port"),
+    )
     yield r
     if r.last is not None:
         frac = r.last.overrun_frac()

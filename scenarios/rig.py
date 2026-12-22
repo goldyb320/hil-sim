@@ -17,6 +17,9 @@ The controller can be reached two ways (pytest option --link, see conftest.py):
     fake  scripts/fake_board.py over the framed serial protocol (socket://), so
           the plant's --link serial path is exercised exactly as the real
           board will be, with no hardware
+    serial  a real board running firmware/pil_controller on --serial-port (PIL).
+          No controller process is started; the board stays powered between
+          scenarios and starts a fresh session after 500 ms without data.
 
 This is the same pattern real HIL test benches use: a test sequencer drives the
 rig through its normal control interfaces and judges the recorded result.
@@ -78,11 +81,14 @@ def at(t: float, **changes) -> Event:
 
 
 class Rig:
-    def __init__(self, name: str, link: str = "udp") -> None:
-        if link not in ("udp", "fake"):
-            raise ValueError(f"unknown link {link!r}: use 'udp' or 'fake'")
+    def __init__(self, name: str, link: str = "udp", serial_port: str = "") -> None:
+        if link not in ("udp", "fake", "serial"):
+            raise ValueError(f"unknown link {link!r}: use 'udp', 'fake' or 'serial'")
+        if link == "serial" and not serial_port:
+            raise ValueError("link 'serial' needs a serial port (pytest --serial-port COM5)")
         self.name = name
         self.link = link
+        self.serial_port = serial_port
         self.last: Recording | None = None
 
     def run(self, duration: float, events: list[Event], start: RigState | None = None) -> Recording:
@@ -95,7 +101,16 @@ class Rig:
         telem.settimeout(0.002)
 
         gains = [f"--setpoint={state.setpoint}", f"--kp={state.kp}", f"--ki={state.ki}"]
-        if self.link == "fake":
+        ctrl_cmd: list[str] = []
+        if self.link == "serial":
+            # Real board: nothing to launch. Its initial setpoint/gains match RigState's
+            # defaults; the plant forwards whatever the scenario sets.
+            plant_link = [
+                "--link=serial",
+                f"--serial-port={self.serial_port}",
+                f"--ctrl-param-port={PORTS['ctrl_params']}",
+            ]
+        elif self.link == "fake":
             ctrl_cmd = ["fake_board.py", *gains, f"--tcp-port={PORTS['fake_board']}"]
             # The plant talks to the fake board over serial framing and forwards the
             # setpoint/gains it receives on the controller's param port.
@@ -113,14 +128,18 @@ class Rig:
                 f"--param-port={PORTS['ctrl_params']}",
             ]
             plant_link = []
-        ctrl = subprocess.Popen(
-            [sys.executable, str(REPO / "scripts" / ctrl_cmd[0]), *ctrl_cmd[1:]],
-            cwd=REPO,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        time.sleep(1.0)  # let the controller import and bind before the plant starts
+        ctrl = None
+        if ctrl_cmd:
+            ctrl = subprocess.Popen(
+                [sys.executable, str(REPO / "scripts" / ctrl_cmd[0]), *ctrl_cmd[1:]],
+                cwd=REPO,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        # Let the controller import and bind before the plant starts. For a real
+        # board this is also the >500 ms of silence that starts a fresh session.
+        time.sleep(1.0)
         plant = subprocess.Popen(
             [
                 sys.executable,
@@ -176,20 +195,21 @@ class Rig:
                     send()
                     last_send = now
             out, err = plant.communicate()
-            ctrl_crashed = ctrl.poll() not in (None, 0)
+            ctrl_crashed = ctrl is not None and ctrl.poll() not in (None, 0)
         finally:
             for proc in (plant, ctrl):
-                if proc.poll() is None:
+                if proc is not None and proc.poll() is None:
                     proc.terminate()
                     proc.wait(timeout=5)
             telem.close()
             to_ctrl.close()
             to_plant.close()
-        ctrl_err = ctrl.stderr.read() if ctrl.stderr else ""
+        ctrl_err = ctrl.stderr.read() if ctrl is not None and ctrl.stderr else ""
 
         # Rig health first: a scenario judged on a broken rig can pass for the wrong
         # reason (a motor that never ran can't overshoot). Fail loudly instead.
         if ctrl_crashed:
+            assert ctrl is not None
             raise RuntimeError(f"controller crashed (exit {ctrl.returncode}):\n{ctrl_err}")
 
         match = re.search(r"saved run to (\S+)", out)

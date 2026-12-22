@@ -47,7 +47,13 @@ def open_serial_port(url: str, baud: int = DEFAULT_BAUD):
     """
     import serial  # pyserial; imported here so SIL works without it installed
 
-    port = serial.serial_for_url(url, do_not_open=True, baudrate=baud, timeout=0)
+    # Non-blocking writes on real ports: on Windows a blocking write waits until the
+    # whole USB transfer has completed, which cost ~0.4 ms of every 1 ms tick.
+    # socket:// (the fake board) keeps blocking writes: they're instant on localhost.
+    write_timeout = None if "://" in url else 0
+    port = serial.serial_for_url(
+        url, do_not_open=True, baudrate=baud, timeout=0, write_timeout=write_timeout
+    )
     port.dtr = False  # don't reset the ESP32 on open (see module docstring)
     port.rts = False
     port.open()

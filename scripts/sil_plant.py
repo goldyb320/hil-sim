@@ -80,7 +80,7 @@ from hil_sim.sim.integrators import rk4_step
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--plant-dt", type=float, default=50e-6, help="plant integration step [s]")
+    ap.add_argument("--plant-dt", type=float, default=100e-6, help="plant integration step [s]")
     ap.add_argument("--ctrl-hz", type=float, default=1000.0, help="real-time tick rate [Hz]")
     ap.add_argument("--t-end", type=float, default=3.0, help="real-time duration [s]")
     ap.add_argument("--load", type=float, default=0.02, help="load torque step [N*m]")

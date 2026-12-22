@@ -100,7 +100,8 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
   then `python scripts/sil_plant.py --t-end 30 --no-plot` (separate terminals, in that order)
 - Replot runs: `python scripts/plot_run.py`
 - Scenario suite (real time, ~35 s, not in CI): `pytest scenarios` (`-v -s` shows logs/timing).
-  `pytest scenarios --link fake` runs it through the fake board over serial framing.
+  `pytest scenarios --link fake` runs it through the fake board over serial framing;
+  `pytest scenarios --link serial --serial-port COM5` runs it on the real board (PIL).
 - Firmware unit tests on the PC: `pio test -e native` in `firmware/pil_controller`
   (needs MSYS2 gcc on PATH; use a Command Prompt terminal, not WSL).
 - Serial latency (step 1): upload `firmware/serial_echo`, then
@@ -120,15 +121,14 @@ debugging lessons, interview questions).
 
 ## Current status
 
-Milestones 1 (MIL), 2 (SIL) and 3 (operator interface: dashboard, live controls,
-fault injection, scrollable history, scripted pass/fail scenarios) done. All three
-controller exercises done and enforced (bumpless Ki, bus-voltage-aware anti-windup,
-frozen-sensor plausibility check): `pytest` 38 passed, `pytest scenarios` 7 passed.
-Now: Milestone 4 (PIL). ESP32-S3-DevKitC-1 on order (old WROOM left at school);
-PlatformIO toolchain builds. Link is USB serial; CAN parts (CANable, SN65HVD230)
-ordered for later. Step 2 done: framing (Ben's CRC-16/COBS), link layer,
-`--link serial`, fake board; all 7 scenarios pass over UDP and over the fake board.
-Step 3 code done: Ben ported framing, PI and plausibility to C++ (22/22 PC tests,
-CI runs them); built for the PC against the real plant, the firmware passes all 7
-scenarios. Waiting for the board: then step 1 (latency, `firmware/serial_echo` +
-`scripts/measure_serial_latency.py`), upload, step 4 (scenarios on hardware).
+Milestones 1 (MIL), 2 (SIL), 3 (operator interface) and **4 (PIL) done**. The C++
+controller (Ben's port of PI, anti-windup and the plausibility check, plus his
+CRC-16/COBS framing) runs on an ESP32-S3 N16R8 and passes all 7 scenarios over USB
+serial (`pytest scenarios --link serial --serial-port COM4`; COM4 = UART/CH343,
+COM5 = native USB). Measured round trip: UART 0.583 ms median / 0.718 p99 (driver
+defaults 0.766 / 0.975), native USB 0.300 / 0.528. Rig fixes from hardware:
+non-blocking serial writes on real ports; plant substep default 100 µs (laptop plant
+compute 635 µs; was ~900 µs at 50 µs). Open: ~30% of commands arrive at age 2 with
+the plant on time (timestamp reply arrival to find out). Optional: CAN link
+(CANable + SN65HVD230). Next: Milestone 5 (HIL, electrical I/O): ICD, I/O board,
+DAC/encoder/PWM, DUT pin I/O layer.

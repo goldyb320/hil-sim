@@ -300,6 +300,19 @@ GitHub CI runs the same tests on every push.
 3. Upload `firmware/pil_controller` and run the rig:
    `python scripts\sil_plant.py --link serial --serial-port COM5 --t-end 5`.
    LED: blue waiting, green running, red sensor fault latched.
+4. Scenarios on the board (PIL): `pytest scenarios -v --link serial --serial-port COM5`.
+   Nothing else needs to run; close anything else using the COM port first.
+
+**Which port is which:** `measure_serial_latency.py --list` shows VID:PID. `1A86`
+(CH343) or `10C4` (CP210x) is the **UART** port; `303A` (Espressif) is the native
+**USB** port. On Ben's board: COM4 = UART, COM5 = native USB (COM3 only while the factory demo firmware was on it).
+
+**Uploading from the terminal** (if PROJECT TASKS doesn't list the project, refresh it
+or run *Developer: Reload Window*), in the PlatformIO Command Prompt terminal:
+```bat
+cd firmware\serial_echo
+pio run -e esp32-s3-uart -t upload --upload-port COM4
+```
 
 **If upload fails** ("Failed to connect", "No serial data received"): hold **BOOT**,
 tap **RST**, release BOOT, then Upload again. Close anything else using the COM port
@@ -335,7 +348,7 @@ python scripts\run_realtime.py                                     :: motor + co
 | `--tag` | | label added to the log folder |
 | `--no-plot` | off | skip the end-of-run plot |
 | `--ctrl-hz` | 1000 | tick rate [Hz] |
-| `--plant-dt` | 50e-6 | RK4 step inside each tick [s] |
+| `--plant-dt` | 100e-6 | RK4 step inside each tick [s] (was 50e-6; 100 µs is as accurate and fits the 1 ms tick on a laptop) |
 | `--spin-us` | 800 | hybrid wait spin window [µs] |
 | `--port`, `--ctrl-port`, `--ui-port`, `--param-port` | 5005, 5006, 5007, 5009 | UDP ports |
 
