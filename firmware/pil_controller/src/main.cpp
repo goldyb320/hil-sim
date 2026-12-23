@@ -30,7 +30,7 @@
 
 namespace {
 
-constexpr uint32_t kBaud = 921600;          // must match sil_plant.py --baud
+constexpr uint32_t kBaud = 2000000;         // must match sil_plant.py --baud (2 Mbaud)
 constexpr float kDt = 0.001f;               // plant tick: 1 kHz
 constexpr uint32_t kIdleResetMs = 500;      // no SENSOR this long = new session
 constexpr float kInitialSetpoint = 500.0f;  // same defaults as sil_controller.py
@@ -117,8 +117,8 @@ void handle_payload(const uint8_t* p, size_t len) {
 }  // namespace
 
 void setup() {
-  // Bigger receive buffer, set before begin(). At 921600 baud a byte arrives
-  // every ~11 us; the buffer rides out any moment loop() is busy.
+  // Bigger receive buffer, set before begin(). At 2 Mbaud a byte arrives
+  // every ~5 us; the buffer rides out any moment loop() is busy.
   Serial.setRxBufferSize(1024);
   Serial.begin(kBaud);
 #if !ARDUINO_USB_CDC_ON_BOOT

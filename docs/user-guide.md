@@ -300,7 +300,11 @@ GitHub CI runs the same tests on every push.
 3. Upload `firmware/pil_controller` and run the rig:
    `python scripts\sil_plant.py --link serial --serial-port COM5 --t-end 5`.
    LED: blue waiting, green running, red sensor fault latched.
-4. Scenarios on the board (PIL): `pytest scenarios -v --link serial --serial-port COM5`.
+4. Link timing with the real controller (no physics):
+   `python scripts\measure_pil_timing.py --port COM4 --poll continuous` (true round trip,
+   slack before the next tick) and `--poll tick` (what the plant sees). The link runs at
+   **2 Mbaud**: plant `--baud` default and firmware `kBaud` must match.
+5. Scenarios on the board (PIL): `pytest scenarios -v --link serial --serial-port COM5`.
    Nothing else needs to run; close anything else using the COM port first.
 
 **Which port is which:** `measure_serial_latency.py --list` shows VID:PID. `1A86`
@@ -354,7 +358,7 @@ python scripts\run_realtime.py                                     :: motor + co
 
 | `--link` | udp | `udp`: talk to `sil_controller.py`; `serial`: talk to a board (or the fake board) |
 | `--serial-port` | | for `--link serial`: `COM5`, or `socket://localhost:5020` for the fake board |
-| `--baud` | 921600 | serial baud rate (ignored by `socket://`) |
+| `--baud` | 2000000 | serial baud rate; must match the firmware's `kBaud` (ignored by `socket://`) |
 | `--ctrl-param-port` | 5008 | `--link serial` only: where the plant receives the dashboard's setpoint/gains to forward to the board |
 
 ### `fake_board.py`

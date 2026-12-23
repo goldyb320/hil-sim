@@ -3,7 +3,7 @@
 Wire format: each message is one frame (io/framing.py: CRC-16 + COBS + 0x00).
 Inside the frame, the first byte says what kind of message it is. All numbers
 are little-endian; floats are float32, because
-  * at 921600 baud the link moves ~92 bytes per ms, and a tick is 1 ms, and
+  * at 2 Mbaud the link moves ~200 bytes per ms, and a tick is 1 ms, and
   * the ESP32's FPU is single precision (double math there is slow software).
 
     SENSOR   plant -> board   type 0x01, seq (u32), t_s, omega, i_a, v_bus (f32)
@@ -11,7 +11,7 @@ are little-endian; floats are float32, because
                               kp, ki (f32), status (u8, see link.STATUS_*)
     PARAMS   plant -> board   type 0x03, setpoint, kp, ki (f32)
 
-On the wire: SENSOR 21 B payload -> 25 B framed (~0.27 ms at 921600 baud);
+On the wire: SENSOR 21 B payload -> 25 B framed (~0.13 ms at 2 Mbaud);
 COMMAND 22 B -> 26 B. The firmware must use exactly these layouts.
 
 Opening a real serial port toggles its DTR/RTS lines, and on most ESP32 boards
@@ -36,8 +36,11 @@ SER_SENSOR = struct.Struct("<BIffff")
 SER_COMMAND = struct.Struct("<BIffffB")
 SER_PARAMS = struct.Struct("<Bfff")
 
-DEFAULT_BAUD = 921600
-READ_CHUNK = 4096  # max bytes taken from the port per poll (~40 ms of data at 921600)
+# 2 Mbaud: exact for the ESP32-S3 UART (80 MHz / 40) and the CH343 (48 MHz / 24).
+# At 921600 the round trip through the controller was ~0.8 ms, too tight for a 1 ms
+# tick (~30% of replies a tick late in the plant); at 2 Mbaud it's ~0.2% (notes 8l).
+DEFAULT_BAUD = 2_000_000
+READ_CHUNK = 4096  # max bytes taken from the port per poll (~20 ms of data at 2 Mbaud)
 
 
 def open_serial_port(url: str, baud: int = DEFAULT_BAUD):

@@ -24,6 +24,7 @@ forgotten, and for interview prep. Newest milestone at the bottom.
    - [8j. PIL step 2: framing, the link layer, and a fake board](#8j-pil-step-2-framing-the-link-layer-and-a-fake-board)
    - [8k. PIL step 3: porting the controller and framing to C++](#8k-pil-step-3-porting-the-controller-and-framing-to-c)
    - [8l. PIL on the board: bring-up and measured serial latency](#8l-pil-on-the-board-bring-up-and-measured-serial-latency)
+   - [8m. Why 30% of replies were a tick late (solved)](#8m-why-30-of-replies-were-a-tick-late-solved)
 9. [Debugging lessons](#9-debugging-lessons)
 10. [Interview questions I should be able to answer](#10-interview-questions)
 
@@ -1238,12 +1239,9 @@ Same lesson as the latency table: the tail decides.
 
 ![PIL run after the non-blocking write fix](images/pil-dashboard-nonblocking.png)
 
-**Open question:** with the plant on time, 29% of ticks still used a command one
-tick old, though the sensor goes out at the start of each tick (checked) and the
-round trip (0.58 ms) should fit in the remaining time. Something in the Windows /
-CH343 receive path, or the spikes, delays some replies past the tick boundary.
-Harmless (median age 1, max 3, watchdog never tripped). To find out: timestamp
-each reply's arrival in the plant log. Worth doing before HIL.
+**Open question (at the time):** with the plant on time, 29% of ticks still used a
+command one tick old, though a 0.58 ms round trip should have fit. Harmless (median
+age 1, max 3, watchdog never tripped), but unexplained. Solved the next day: see 8m.
 
 ### Step 4 result: the scenarios on the real board
 `pytest scenarios -v -s --link serial --serial-port COM4`: **7 passed** (40.9 s).
@@ -1257,7 +1255,7 @@ anti-windup after supply sag, frozen-sensor detection with latched safe state.
 | Scenarios | 7 passed | **7 passed** |
 | Controller numbers | float64 | float32 (no effect on any verdict) |
 | Link round trip | microseconds (same laptop) | 0.58 ms median, 0.72 ms p99 (UART) |
-| Command age | 1 tick (0.2% at 2) | 1 tick median, ~30% at 2 (see open question) |
+| Command age | 1 tick (0.2% at 2) | 1 tick median; ~30% at 2 at 921600 baud, **0.22% at 2 Mbaud** (8m) |
 | Overrun warnings | 37–55% (50 µs substeps) | 9–24% (100 µs substeps) |
 | Link errors | n/a | 0 bad frames |
 
@@ -1266,6 +1264,91 @@ UART driver settings and the real USB path all work, and the controller's timing
 on the chip (microseconds) is negligible next to the link. What it found: two
 rig-side problems (blocking writes, plant compute headroom), none in the
 controller. That's typical: moving down the ladder mostly tests the rig.
+
+---
+
+## 8m. Why 30% of replies were a tick late (solved)
+
+**The question:** over serial, ~30% of plant ticks used a command one tick old
+(age 2), while SIL over UDP had 0.2%. The echo test said the round trip was
+0.58 ms, so a reply should easily beat the next tick at 1 ms.
+
+**Three suspects:**
+- **A. The link or board is slower under steady 1 kHz traffic** than in the echo
+  test (which only pinged after the previous reply came back).
+- **B. Data waits until someone reads.** The echo test read the port nonstop; the
+  plant reads once per tick. Some USB-serial drivers fetch data from the chip
+  less eagerly when no read is pending.
+- **C. The plant's own loop** (its work before sending, CPU, jitter).
+
+**The experiment:** `scripts/measure_pil_timing.py` drives the real
+`pil_controller` firmware exactly like the plant (one SENSOR per 1 ms, real
+protocol) but with no physics, which removes C. Two modes:
+`--poll continuous` reads nonstop and timestamps each reply on arrival (the true
+round trip); `--poll tick` reads once per tick like the plant.
+
+### Results at 921600 baud (COM4, 10 s)
+| | Echo test (8l) | Controller, continuous read | Controller, read once per tick | Plant |
+|---|---|---|---|---|
+| Round trip median / p99 | 0.583 / 0.718 ms | **0.797 / 1.168 ms** | | |
+| Slack before the next tick's read (median) | | **0.154 ms** | | |
+| Replies late (age 2) | | 2.5–3.2% | **6.7%** | **~30%** |
+
+![Reply timing, continuous read](images/pil-reply-timing-continuous.png)
+![Reply timing, read once per tick](images/pil-reply-timing-tick.png)
+
+The once-per-tick histogram is two humps: replies seen at ~1 ms (in time) or ~2 ms
+(missed the tick). A reply can only be *seen* at a tick boundary, so lateness is
+quantized to whole ticks.
+
+### What was going on (all three, stacked)
+1. **The echo test underestimated the round trip (A).** The echo firmware sends
+   each byte back the moment it arrives, so the two directions overlap
+   (pipelining). A real controller can't: it must receive the whole 25-byte SENSOR,
+   check the CRC, decode, compute, and only then send its 26-byte COMMAND. Both
+   wire times count in full: 0.27 + 0.28 ms plus USB overhead ≈ **0.8 ms**. That
+   matches the echo test *without* overlap (UART driver defaults, 0.766 ms). Lesson:
+   **measure latency with the real message pattern, not a best case.**
+2. **That left ~0.15 ms of slack per 1 ms tick,** so small delays mattered.
+3. **Reading once per tick doubled the late replies (B):** 3.2% → 6.7%. With no read
+   pending, the driver apparently fetches from the CH343 less promptly.
+4. **The plant did work before sending (C).** In my earlier check I'd said the
+   sensor goes out "at the start of each tick"; it did, but only *after* reading the
+   command, polling two UDP parameter sockets and updating faults. With 0.15 ms of
+   slack, even ~0.1 ms of that pushed many replies late: 6.7% → ~30%.
+
+### The fixes
+1. **Send the sensor first** (`sil_plant.py`): SENSOR now goes out as the very first
+   thing in each tick, before any reading or polling. Same value (the motor state at
+   the tick start), sent earlier.
+2. **2 Mbaud instead of 921600:** the bytes spend half as long on the wire. 2,000,000
+   is exact for both ends: ESP32-S3 UART (80 MHz / 40) and CH343 (48 MHz / 24); the
+   CH343 goes up to 6 Mbaud. Now the default everywhere (`DEFAULT_BAUD`, plant
+   `--baud`, both scripts, `kBaud` in both firmwares).
+
+### Results after the fixes (2 Mbaud, 10 s)
+| | Before (921600) | **After (2 Mbaud + send first)** |
+|---|---|---|
+| Timing tool, read once per tick: late | 6.7% | **0.7%** |
+| Plant: commands one tick late | ~2,900 of 10,000 (29%) | **22 of 10,000 (0.22%)** |
+| Plant: max command age | 3 | **2** |
+| Plant: compute median | 635 µs | **484 µs (48% of budget)** |
+| Plant: overruns | 12.5% | **3.1%** |
+| Bad frames | 0 | 0 |
+
+PIL now matches SIL (0.2% at age 2). Bonus: compute fell too, because each serial
+read and write moves the same bytes in half the time, so the plant spends less of
+its tick in the driver. That put it under the 50%-budget rule of thumb, and
+overruns dropped to 3%: faster I/O made the whole loop healthier.
+
+Scenario suite on the board at 2 Mbaud (`pytest scenarios -v -s --link serial
+--serial-port COM4`): **7 passed**, overrun warnings **6.6–14.4%** (median ~8%),
+down from 9–24% at 921600. The remaining overruns are Windows scheduling spikes;
+a real-time OS or a plant on its own MCU (Milestone 5) would remove them.
+
+**Not needed (yet): a background reader.** Reading during the wait would remove the
+remaining once-per-tick penalty (B), but 0.22% doesn't justify a thread in the
+real-time process. Keep it in mind for HIL, where timing gets stricter.
 
 ---
 
@@ -1315,6 +1398,18 @@ controller. That's typical: moving down the ladder mostly tests the rig.
   `import pytest` in `scenarios/test_scenarios.py` was unused; `ruff check .`
   in CI failed even though every test passed. Run `ruff check . --fix` and
   `ruff format .` before committing.
+- **A best-case benchmark can mislead.** The echo test said 0.58 ms; the real
+  controller round trip was 0.8 ms because a controller can't start replying until
+  the whole message has arrived. Benchmark with the real traffic pattern.
+- **Separate the suspects with a stripped-down harness.** A tool that does
+  exactly what the plant does on the link, minus the physics, split the problem
+  into link (A), read pattern (B) and plant (C) with two runs.
+- **"I checked" needs a precise claim.** I'd said the plant sends "at the start of
+  the tick"; it did, after three other things. With 0.15 ms of slack, the order of
+  a few cheap calls mattered.
+- **Port vanished ("FileNotFoundError ... COM4"):** the cable was in the native
+  USB port (COM5). `pil_controller` only talks on the UART port; on COM5 nothing
+  answers. `--list` shows which port is connected.
 - **Measure one change at a time.** The plant's overruns had three causes stacked
   (blocking writes, the dashboard, plant compute). Changing one thing per run,
   plus a SIL baseline to subtract the link out, found each one's cost
@@ -1597,6 +1692,24 @@ cleanly when the setpoint comes back in range.
 No controller bugs; the C++ port passed all 7 scenarios. It found rig problems:
 blocking USB writes and a plant with no compute headroom. Each step down the
 X-in-the-loop ladder tests the test setup as much as the device.
+
+**Your echo test says 0.58 ms but the real controller loop sees 0.8 ms. Why?**
+The echo starts sending each byte back as it arrives, so both directions overlap.
+A controller must receive the whole frame, validate it, compute, then reply, so
+both wire times add up. Benchmark latency with the real request/response pattern.
+
+**A 1 kHz loop over serial has ~30% of replies a tick late. How do you fix it?**
+Find the slack first: round trip 0.8 ms in a 1 ms tick leaves 0.15 ms. Then win it
+back: send the request as the first thing in the tick (don't do other work before
+it) and cut wire time with a higher baud rate (921600 → 2 Mbaud). Result: 29% →
+0.22% late, and loop compute down from 635 to 484 µs. Alternatives: a background
+reader, a binary protocol with fewer bytes, or designing for a fixed 2-tick
+latency (constant delay is easier to control than a jittery one).
+
+**Is a constant extra tick of delay worse than occasional late ticks?**
+Often not: a known, fixed delay can be modeled and tuned for; random lateness
+can't. Many real systems deliberately apply commands one cycle later so the
+latency is deterministic. Here fixing the slack gave the best of both.
 
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.

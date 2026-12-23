@@ -34,3 +34,6 @@
 - **Budget / headroom**: The fraction of each tick the work uses / the spare time left to absorb spikes.
 - **Saturation**: The controller asking for more than the actuator can give (here, more than the supply voltage).
 - **USB Serial/JTAG**: The ESP32-S3's built-in USB peripheral that appears as a serial port (and a debug port).
+- **Slack**: Spare time between a reply arriving and the moment it's needed (here, the next tick's read).
+- **Baud rate**: Symbols per second on a UART; with 8N1 framing, bytes per second ≈ baud / 10.
+- **Deterministic latency**: A delay that's always the same, so it can be designed for, unlike jitter.

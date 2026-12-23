@@ -39,7 +39,8 @@ Milestone 4 (PIL, controller on a real microcontroller). See `docs/roadmap.md`.
   the whole serial path (and every scenario) runs before the hardware arrives.
 - **PIL on real hardware:** the C++ controller runs on an ESP32-S3 and passes all
   7 scenarios over USB serial (`pytest scenarios --link serial --serial-port COM4`).
-  Measured round trip 0.58 ms median (UART), 0.30 ms (native USB).
+  USB serial at 2 Mbaud; with the real controller, 99.8% of replies arrive within
+  the 1 ms tick (diagnosed and fixed with `scripts/measure_pil_timing.py`).
 - **Controller firmware (PIL):** `firmware/pil_controller` runs the same controller,
   plausibility check and framing in C++ on an ESP32-S3 (PlatformIO). Its logic is
   unit-tested on the PC and in CI (`pio test -e native`). `firmware/serial_echo` and

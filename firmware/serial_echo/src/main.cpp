@@ -12,7 +12,7 @@
 #endif
 
 namespace {
-constexpr uint32_t kBaud = 921600;  // ignored by native USB, which runs at USB speed
+constexpr uint32_t kBaud = 2000000;  // ignored by native USB, which runs at USB speed
 uint8_t buf[256];
 }  // namespace
 

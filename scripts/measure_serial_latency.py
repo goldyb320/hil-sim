@@ -25,7 +25,7 @@ import time
 
 import numpy as np
 
-from hil_sim.io.serial_link import open_serial_port
+from hil_sim.io.serial_link import DEFAULT_BAUD, open_serial_port
 
 HEADER = struct.Struct("<HI")  # magic, sequence number
 MAGIC = 0xA55A
@@ -69,7 +69,7 @@ def list_serial_ports() -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", help="serial port, e.g. COM5 (or loop:// to self-test)")
-    ap.add_argument("--baud", type=int, default=921600)
+    ap.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     ap.add_argument("--count", type=int, default=2000, help="number of pings")
     ap.add_argument(
         "--size", type=int, default=25, help="bytes per ping (25 = one framed SENSOR message)"

@@ -105,7 +105,7 @@ def main() -> None:
     ap.add_argument(
         "--serial-port", default="", help="serial port for --link serial: COM5, socket://host:port"
     )
-    ap.add_argument("--baud", type=int, default=921600, help="baud rate for --link serial")
+    ap.add_argument("--baud", type=int, default=2_000_000, help="baud rate for --link serial")
     ap.add_argument(
         "--ctrl-param-port",
         type=int,
@@ -157,6 +157,15 @@ def main() -> None:
 
     def step(k: int) -> None:
         nonlocal x, v, v_cmd, last_cmd_seq, ctrl_cfg, load_override
+        # Send this tick's measurement FIRST, before anything else: the controller's
+        # reply has to make it back before the next tick starts, and over serial the
+        # round trip (~0.8 ms) leaves little slack. Every microsecond spent here
+        # before sending comes straight out of that slack.
+        t = k * tick_dt
+        measured = faults.sensor(x[1])
+        if measured is not None:
+            link.send_sensor(k, t, measured, x[0], faults.bus_voltage(args.v_bus))
+
         cmd = link.poll_command()  # always drain the link, even if it is "cut"
         if cmd is not None and faults.command_passes():
             last_cmd_seq, v_cmd = cmd.seq, cmd.v_cmd
@@ -181,11 +190,6 @@ def main() -> None:
         else:
             tripped[k] = last_cmd_seq < 0 or (k - last_cmd_seq) > wd_ticks
         v = faults.limit_voltage(0.0 if tripped[k] else v_cmd)
-
-        t = k * tick_dt
-        measured = faults.sensor(x[1])
-        if measured is not None:
-            link.send_sensor(k, t, measured, x[0], faults.bus_voltage(args.v_bus))
 
         if load_override is not None:
             t_load = load_override

@@ -64,7 +64,8 @@ Board: ESP32-S3-DevKitC-1 (ordered), link: USB serial; CAN (CANable + SN65HVD230
   - [x] Scenario rig `--link serial --serial-port COMx` (tested with the firmware built for the PC)
   - [x] 7 scenarios pass on the board; SIL vs PIL table in the learning notes
   - [x] Rig fixes found on hardware: non-blocking serial writes; plant substep 100 µs
-  - [ ] Open: why ~30% of commands arrive at age 2 (timestamp reply arrival)
+  - [x] Why ~30% of commands arrived at age 2: 0.8 ms real round trip left 0.15 ms
+        slack. Fixed: send SENSOR first in the tick + 2 Mbaud → 0.22% (notes 8m)
 - [ ] Optional: CAN as a second link (ESP32 TWAI + CANable, python-can)
 
 ## Milestone 5: HIL

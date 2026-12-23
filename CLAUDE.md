@@ -125,10 +125,11 @@ Milestones 1 (MIL), 2 (SIL), 3 (operator interface) and **4 (PIL) done**. The C+
 controller (Ben's port of PI, anti-windup and the plausibility check, plus his
 CRC-16/COBS framing) runs on an ESP32-S3 N16R8 and passes all 7 scenarios over USB
 serial (`pytest scenarios --link serial --serial-port COM4`; COM4 = UART/CH343,
-COM5 = native USB). Measured round trip: UART 0.583 ms median / 0.718 p99 (driver
-defaults 0.766 / 0.975), native USB 0.300 / 0.528. Rig fixes from hardware:
-non-blocking serial writes on real ports; plant substep default 100 µs (laptop plant
-compute 635 µs; was ~900 µs at 50 µs). Open: ~30% of commands arrive at age 2 with
-the plant on time (timestamp reply arrival to find out). Optional: CAN link
+COM5 = native USB). Echo round trip at 921600: UART 0.583 ms median / 0.718 p99
+(driver defaults 0.766 / 0.975), native USB 0.300 / 0.528; the real controller round
+trip was 0.8 ms. Rig fixes from hardware: non-blocking serial writes; plant substep
+100 µs; plant sends SENSOR first in each tick; **2 Mbaud default** (plant and both
+firmwares). Result: 0.22% of commands at age 2 (was ~30%), plant compute 484 µs,
+overruns 3% (notes 8l, 8m). Diagnose link timing with `scripts/measure_pil_timing.py`. Optional: CAN link
 (CANable + SN65HVD230). Next: Milestone 5 (HIL, electrical I/O): ICD, I/O board,
 DAC/encoder/PWM, DUT pin I/O layer.
