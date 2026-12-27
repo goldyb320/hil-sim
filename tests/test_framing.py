@@ -1,6 +1,6 @@
 """Tests for serial framing (CRC-16, COBS, frame reader).
 
-The first three groups test Ben's algorithms; the last two test the helpers
+The first three groups test the algorithms; the last two test the helpers
 built on them. Until crc16_ccitt / cobs_encode / cobs_decode are implemented,
 everything here fails with NotImplementedError: that's expected.
 """

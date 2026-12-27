@@ -27,7 +27,7 @@
       `hil_sim/checks.py`). The three controller exercises below are xfail scenarios.
 - [x] Controller's setpoint and gains logged with every run (echoed in each COMMAND)
 
-### Controller exercises (Ben, in `control/`), found by the rig
+### Controller exercises (in `control/`), found by the rig
 Each has a strict-xfail scenario in `scenarios/test_scenarios.py`; when a fix works,
 the scenario XPASSes and pytest flags it: remove the xfail mark.
 - [x] Bumpless gain changes: the controller stores the I term in volts (Ki·e·dt),
@@ -48,16 +48,16 @@ Board: ESP32-S3-DevKitC-1 (ordered), link: USB serial; CAN (CANable + SN65HVD230
   - [x] Native USB: median 0.300 ms, p99 0.528 ms (UART stays the main link)
 - [x] Step 2: framed serial protocol with CRC, `--link udp|serial` in the plant,
       a fake board (Python) to test it end to end before the hardware arrives
-  - [x] 2a: CRC-16/CCITT and COBS encode/decode (Ben, `io/framing.py`)
+  - [x] 2a: CRC-16/CCITT and COBS encode/decode (`io/framing.py`)
   - [x] 2b: link layer (`io/link.py`, `io/serial_link.py`), float32 wire format
   - [x] 2c: `scripts/fake_board.py`, plant `--link serial`, params forwarded to the
         board, `pytest scenarios --link fake` (7 passed)
 - [x] Step 3: controller in C++ on the ESP32 (PI + anti-windup + plausibility check)
   - [x] Firmware skeleton (`firmware/pil_controller`): serial loop, protocol, frame
-        reader, LED, session reset, PC unit tests (Claude)
-  - [x] Port CRC-16 and COBS to C++ (`lib/hil/framing.cpp`, Ben)
-  - [x] Port PI controller and plausibility check (`lib/hil/controller.cpp`, Ben)
-  - [x] Control step in `src/main.cpp` (Ben); firmware builds clean
+        reader, LED, session reset, PC unit tests
+  - [x] Port CRC-16 and COBS to C++ (`lib/hil/framing.cpp`)
+  - [x] Port PI controller and plausibility check (`lib/hil/controller.cpp`)
+  - [x] Control step in `src/main.cpp`; firmware builds clean
   - [x] 22/22 C++ unit tests on the PC; CI runs them on every push
   - [x] Upload to the board and run the rig with `--serial-port COM4`
 - [x] Step 4: scenarios on hardware; compare SIL vs PIL
@@ -68,5 +68,19 @@ Board: ESP32-S3-DevKitC-1 (ordered), link: USB serial; CAN (CANable + SN65HVD230
         slack. Fixed: send SENSOR first in the tick + 2 Mbaud → 0.22% (notes 8m)
 - [ ] Optional: CAN as a second link (ESP32 TWAI + CANable, python-can)
 
-## Milestone 5: HIL
-- [ ] Electrical I/O front end (DAC/ADC, PWM capture, encoder emulation)
+## Milestone 5: HIL (planning)
+Design and interface spec: `docs/milestone-5-hil-design.md`; decision: plant on its own
+ESP32-S3 (`docs/decisions/0003-plant-on-mcu.md`).
+- [x] 5.1a Design and interface spec agreed
+- [ ] 5.1b Parts ordered (MCP4728, 2nd breadboard, resistors/caps), soldering iron,
+      headers soldered on both boards
+- [ ] 5.2a Plant model + RK4 in C++ (`firmware/plant_mcu`), PC unit tests vs the Python plant,
+      benchmark on the board
+- [ ] 5.2b Plant MCU firmware: 10 kHz timer loop, host link, telemetry bridge to the dashboard
+- [ ] 5.2c Boards talk over UART with the existing messages; 7 scenarios pass, no Windows in the loop
+- [ ] 5.3 Bus voltage as an analog signal (DAC → DUT ADC)
+- [ ] 5.4 Motor current as an analog signal; ADC calibration
+- [ ] 5.5 Drive command as PWM + direction, captured by the plant
+- [ ] 5.6 Speed as quadrature encoder pulses; speed estimate from counts → true HIL
+- [ ] 5.7 Scenarios at HIL; MIL/SIL/PIL/HIL comparison
+- [ ] 5.8 Electrical fault injection (open wire, short, analog noise)

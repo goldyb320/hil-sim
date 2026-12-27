@@ -3,7 +3,7 @@
 // What it does, forever:
 //   1. read whatever bytes have arrived on Serial
 //   2. hand them to the FrameReader; when a SENSOR frame completes:
-//        run the plausibility check and the PI controller (Ben's code),
+//        run the plausibility check and the PI controller (lib/hil/controller),
 //        send back a COMMAND frame answering that sequence number
 //      when a PARAMS frame completes: take the new setpoint and gains
 //   3. show status on the RGB LED

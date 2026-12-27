@@ -1711,6 +1711,27 @@ Often not: a known, fixed delay can be modeled and tuned for; random lateness
 can't. Many real systems deliberately apply commands one cycle later so the
 latency is deterministic. Here fixing the slack gave the best of both.
 
+**In a HIL rig, where should the plant model run, and why?**
+On a real-time target, not a desktop OS: a dedicated MCU, a real-time processor or
+an FPGA, with the PC only as host (monitoring, parameters, logging). My Windows
+laptop needed two fixes to fit a 1 ms budget and still overran ~8% of ticks, and
+it can't generate a 50 kHz encoder signal or capture a 20 kHz PWM at all. Pick the
+target by the fastest dynamics you must reproduce: an averaged DC motor model at
+10 kHz fits an MCU; switching-accurate inverter models need an FPGA.
+
+**What goes in an interface control document (ICD) for a HIL rig?**
+Every signal between rig and DUT: direction, electrical form (digital, analog,
+PWM, bus), voltage levels, scaling to engineering units, ranges, rates and
+resolution, pin assignments, and grounding. Plus the reasoning (e.g. a 1.65 V
+zero-current offset keeps both directions inside the ADC's linear range). It's
+the contract both sides are built and tested against.
+
+**Why does encoder resolution matter for a speed loop?**
+Counting pulses per control tick quantizes speed: at 1024 counts/rev and 1 kHz,
+one count per tick is 6.1 rad/s. Options: more counts per revolution, a longer
+counting window (more delay), timing the period between edges (better at low
+speed), or a filter/observer. It's a resolution-vs-latency tradeoff.
+
 **What causes jitter, and what's an overrun?**
 Jitter: OS scheduling, interrupts, other processes, CPU frequency changes.
 Overrun: a step not completed before the next is due; in HIL, the test is invalid.

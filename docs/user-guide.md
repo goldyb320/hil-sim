@@ -309,7 +309,7 @@ GitHub CI runs the same tests on every push.
 
 **Which port is which:** `measure_serial_latency.py --list` shows VID:PID. `1A86`
 (CH343) or `10C4` (CP210x) is the **UART** port; `303A` (Espressif) is the native
-**USB** port. On Ben's board: COM4 = UART, COM5 = native USB (COM3 only while the factory demo firmware was on it).
+**USB** port. On my board: COM4 = UART, COM5 = native USB (COM3 only while the factory demo firmware was on it).
 
 **Uploading from the terminal** (if PROJECT TASKS doesn't list the project, refresh it
 or run *Developer: Reload Window*), in the PlatformIO Command Prompt terminal:

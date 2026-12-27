@@ -7,7 +7,7 @@ advance exactly in step with the wall clock.
 
 Waiting uses the hybrid strategy measured in scripts/measure_timing.py: sleep
 until `spin_s` before the deadline, then busy-wait the rest. Set `spin_s` larger
-than the OS's worst sleep oversleep (about 0.8 ms on Ben's Windows machine).
+than the OS's worst sleep oversleep (about 0.8 ms on the Windows development laptop).
 
 Real-time notes:
 - Deadlines are absolute, so a late step does not push later steps back

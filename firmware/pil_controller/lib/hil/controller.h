@@ -1,4 +1,4 @@
-// Ben's controller, ported from Python to C++ for the ESP32.
+// The speed controller, ported from Python to C++ for the ESP32.
 //   PIController       <- src/hil_sim/control/pi_controller.py
 //   SensorPlausibility <- src/hil_sim/control/plausibility.py
 //

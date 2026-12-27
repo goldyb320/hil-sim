@@ -30,6 +30,10 @@ First plant: brushed DC motor. First DUT: a simple motor controller (not yet bui
 - **Scaffolding is fair game.** Plotting, CLI scripts, test harnesses, logging,
   config, CI, and UI boilerplate can be written directly.
 - Keep changes small and reviewable. One concept per change.
+- **The repo showcases Ben's work.** Docs, READMEs, code comments and commit-ready
+  text never mention Claude or who wrote what (no "(Claude)", "(Ben)", "Ben's code").
+  Learning notes are in Ben's first person. Division of labor lives only in this file.
+  TODO markers for Ben's parts are plain `TODO:`.
 - When something could matter for real-time behavior later (allocation in the loop,
   blocking I/O, variable timesteps), call it out even if we're offline for now.
 
@@ -131,5 +135,11 @@ trip was 0.8 ms. Rig fixes from hardware: non-blocking serial writes; plant subs
 100 µs; plant sends SENSOR first in each tick; **2 Mbaud default** (plant and both
 firmwares). Result: 0.22% of commands at age 2 (was ~30%), plant compute 484 µs,
 overruns 3% (notes 8l, 8m). Diagnose link timing with `scripts/measure_pil_timing.py`. Optional: CAN link
-(CANable + SN65HVD230). Next: Milestone 5 (HIL, electrical I/O): ICD, I/O board,
-DAC/encoder/PWM, DUT pin I/O layer.
+(CANable + SN65HVD230). Milestone 5 (HIL) planned: plant on a second ESP32-S3 (hardware-timed,
+10 kHz), MCP4728 DAC for current/bus voltage, quadrature encoder (1024 CPR) for speed,
+PWM + direction from the DUT; design/ICD in `docs/milestone-5-hil-design.md`, decision
+in `docs/decisions/0003-plant-on-mcu.md`. Ben ports the plant + RK4 to C++ and writes
+the speed estimate and ADC calibration; Claude the plant MCU firmware, signal I/O
+setup, host bridge. 5.2a in progress: `firmware/plant_mcu` (lib/plant motor.* + rk4.h, Ben's TODOs;
+6 PC tests vs Python reference numbers; on-board RK4 benchmark). Parts and soldering
+iron to order.

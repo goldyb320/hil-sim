@@ -11,7 +11,7 @@
 
 namespace hil {
 
-// ---- Ben: the three algorithms (same as the Python versions) ----
+// ---- The three algorithms (same as the Python versions) ----
 
 // CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflection, no final XOR.
 // crc16_ccitt((const uint8_t*)"123456789", 9) == 0x29B1

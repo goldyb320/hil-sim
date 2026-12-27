@@ -5,11 +5,11 @@ plant (`scripts/sil_plant.py --link serial`) over USB serial, using the framed
 protocol defined in `src/hil_sim/io/serial_link.py`.
 
 ```
-src/main.cpp          serial loop, message handling, LED, session reset   (Claude; one TODO for Ben)
-lib/hil/framing.*     CRC-16 + COBS + frame reader                         (Ben: the 3 algorithms)
-lib/hil/controller.*  PI controller + sensor plausibility check            (Ben)
-lib/hil/protocol.*    byte layouts of SENSOR / COMMAND / PARAMS            (Claude)
-test/                 unit tests for lib/hil, run on the PC                (Claude)
+src/main.cpp          serial loop, message handling, control step, LED, session reset
+lib/hil/framing.*     CRC-16 + COBS + frame reader
+lib/hil/controller.*  PI controller + sensor plausibility check
+lib/hil/protocol.*    byte layouts of SENSOR / COMMAND / PARAMS
+test/                 unit tests for lib/hil, run on the PC
 ```
 
 `lib/hil` is plain C++ with no Arduino code, so it compiles and tests on the PC too.

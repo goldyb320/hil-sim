@@ -23,3 +23,4 @@ jobs:
           python-version: "3.12"
       - run: pip install platformio
       - run: pio test -e native -d firmware/pil_controller
+      - run: pio test -e native -d firmware/plant_mcu

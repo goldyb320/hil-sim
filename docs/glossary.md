@@ -37,3 +37,11 @@
 - **Slack**: Spare time between a reply arriving and the moment it's needed (here, the next tick's read).
 - **Baud rate**: Symbols per second on a UART; with 8N1 framing, bytes per second ≈ baud / 10.
 - **Deterministic latency**: A delay that's always the same, so it can be designed for, unlike jitter.
+- **ICD**: Interface control document: the agreed list of every signal between two systems (form, levels, scaling, pins, timing).
+- **Quadrature encoder**: Two pulse trains (A, B) 90° apart; their order gives direction, each edge is one count.
+- **CPR / PPR**: Counts per revolution (all edges of A and B) / pulses (lines) per revolution; CPR = 4 × PPR.
+- **PCNT**: The ESP32's hardware pulse counter; can decode quadrature without the CPU.
+- **MCPWM / LEDC**: ESP32 PWM peripherals (motor-control PWM with capture units / LED-control PWM).
+- **DAC LSB**: The smallest output step of a DAC (MCP4728 at 3.3 V: 3.3 / 4096 ≈ 0.8 mV).
+- **Anti-aliasing filter**: A low-pass (e.g. RC) before an ADC so signals faster than half the sample rate don't fold into false readings.
+- **Sign-magnitude drive**: PWM sets how much voltage, a separate direction pin sets its sign.
